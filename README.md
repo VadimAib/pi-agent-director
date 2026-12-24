@@ -2,103 +2,114 @@
 
 One tool: `director`. Orchestrate isolated Pi subagent sessions from a parent session.
 
-`pi-agent-brief` launches parallel sessions and returns a bounded digest. `pi-agent-director` goes one level up: the **parent session manages the children** — it can hand them new tasks mid-run, switch their model, cancel, steer, and run iterate-until-criterion loops — while every child stays inside the parent's session budget.
+`pi-agent-director` lets a parent Pi session launch and manage multiple isolated subagent children. Instead of running one agent at a time, you can start several children in parallel, run them sequentially so each sees the previous output, hand a running child a new task mid-run, switch its model, cancel it, or run iterate-until-criterion loops — all while staying inside a shared session budget.
 
-## What the director does
+## What it does
 
-- Starts isolated `agent` children via its own `RpcClient` spawning
-- Sends a running child a **new task** without restarting it (`steer`)
-- Switches a child's **model mid-run**
-- Cancels individual children or the whole job
-- Runs **iterate-until-criterion** loops under a shared session ceiling
-- Shows one live row per child (widget / custom entries)
-- Reports exact tokens, cost and elapsed time per child and per session
+- **Start isolated children** — each child runs in its own Pi session with its own budget, model, and permissions
+- **Run in parallel** — up to 8 independent tasks, 4 at a time (`tasks[]`)
+- **Run sequentially** — each step sees the previous step's output (`chain[]`)
+- **Steer a running child** — send a new task or switch its model without restarting it (`steer`)
+- **Cancel a child** — stop a running background job (`cancel`)
+- **Iterate until criterion** — repeat a task until a condition is met (fixed keywords or sandboxed JS expression)
+- **Session budget** — optional token and cost ceiling shared across all children
+- **JSONL transcripts** — each background job writes a per-job transcript file for post-hoc debugging
+- **Cross-extension API** — published via `Symbol.for("pi:service:agent-director")` so other Pi extensions can spawn and manage jobs
 
-## What's new in this session
+## How to use
 
-Two features were added (Q6b, Q7b), both verified with unit tests:
+Call the `director` tool from your Pi session. Exactly one of `task`, `tasks`, `chain`, `steer`, or `cancel` is required per call.
 
-### 1. SubagentsAPI — cross-extension API
+### Single task
 
-Published via `Symbol.for("pi:service:agent-director")` on `globalThis` (gotgenes pattern, director-specific key, no conflict with `pi-subagents:manager`).
-
-Methods:
-
-| Method | Description |
-|--------|-------------|
-| `spawn(options)` | Start a background director job; returns `jobId` immediately |
-| `getRecord(jobId)` | Snapshot of a job's current state |
-| `listJobs()` | All tracked jobs, most recent first |
-| `abort(jobId)` | Stop a running job; returns `false` if not found / not running |
-| `steer(jobId, task)` | Hand a running job a new task via the child's `followUp` channel; returns `false` if not found |
-| `hasRunning()` | Whether any job is currently running |
-
-Published at extension `session_start`, removed from `globalThis` on `session_shutdown`. The existing `pi.events` steer channel is kept as an addition, not a replacement.
-
-### 2. JSONL output file transcripts
-
-Per-job transcript files written as JSONL, following the gotgenes `output-file.ts` pattern.
-
-Path layout:
-
-```
-tmpdir()/pi-agent-director-{uid}/{encoded-cwd}/{sessionId}/tasks/{jobId}.output
+```json
+{
+  "task": "Review the code in src/ and report any issues",
+  "agent": "worker"
+}
 ```
 
-- Initial user prompt written as the first JSONL line
-- One JSONL entry appended per usage-bearing event from the child
-- File cleaned up on job completion, error, cancel, or session shutdown
+### Parallel tasks
 
-## Commands
+```json
+{
+  "tasks": [
+    { "task": "Check for typos in README.md", "agent": "worker" },
+    { "task": "Find unused imports in src/", "agent": "worker" }
+  ]
+}
+```
 
-- `npm install` — install dependencies once
-- `npm run typecheck` — `tsc --noEmit`, the check that proves a change is safe
-- `npm test` — `vitest run`, full unit suite plus harness evidence
-- `npm run test:harness` — headless dispatch scenarios against a fake `RpcClient`
-- `pi -ne -e ./index.ts` — load the checkout in a throwaway session
-- `pi auth check --provider kilofree` — verify provider readiness before a model run
+### Sequential chain
 
-## Layer map
+```json
+{
+  "chain": [
+    { "task": "Summarize the project structure", "agent": "worker" },
+    { "task": "Based on the summary, list the top 3 risks", "agent": "worker" }
+  ]
+}
+```
 
-| Module | Responsibility |
-|--------|----------------|
-| `src/index.ts` | Wiring and lifecycle only; publishes SubagentsAPI at `session_start`, cleans up on `session_shutdown` |
-| `src/schema.ts` | JSON schema; pure data |
-| `src/director-tool.ts` | Plan validation, job lifecycle, envelope; creates/cleans up JSONL output files per background job |
-| `src/director-result-tool.ts` | Reads the job store, never dispatches |
-| `src/tool.ts` | Mode validation, dispatch; passes output-file options through `DispatchDeps` |
-| `src/runner.ts` | The only module allowed to touch `RpcClient` or a child process; writes JSONL entries |
-| `src/subagents-api.ts` | SubagentsAPI interface, accessors (`publishSubagentsAPI` / `getSubagentsAPI`), factory |
-| `src/output-file.ts` | JSONL output file utilities: `encodeCwd`, `createOutputFilePath`, `writeInitialEntry`, `appendEntry`, `cleanupOutputFile` |
-| `src/permissions.ts` | Pure rule evaluation plus `realpath` and `enforceToolCall` |
-| `src/budget.ts` | Pure arithmetic over accumulated usage; no process or clock access |
-| `src/records.ts` | The only module calling `pi.appendUsage` / `pi.appendEntry`, plus session restore |
-| `src/result.ts` | Truncation, envelope, `outputSchema`; pure formatting |
-| `src/ui.ts` | Rendering only; never dispatches work |
-| `src/jobs.ts` | Background job store; no rendering, no dispatch |
-| `src/live.ts` | Live step widget and progress text; rendering only |
-| `src/steer.ts` | Parent → child control channel (new tasks, model switch, cancel) via `pi.events` |
-| `src/criterion.ts` | Iterate-until criterion parsing and evaluation |
-| `src/wake.ts` | Background-job wake-up: debounce, busy/dialog gates |
-| `src/agents.ts`, `src/skills.ts` | Resolution and validation; no side effects |
+### Steer a running job
 
-## Verification
+```json
+{
+  "steer": { "jobId": "director-123", "task": "Now also check for performance issues" }
+}
+```
 
-- `npm run typecheck` — passes (`tsc --noEmit`)
-- `npm test` — 119 tests across 7 files, all green
-- `npm run test:harness` — 7 scenarios, exit 0
-- `pi -ne -e ./index.ts` loads under real `pi` 1.11.0; model run verified on `kilofree/nvidia/nemotron-3.5-super-vl:free`
+### Cancel a job
 
-## Release
+```json
+{
+  "cancel": { "jobId": "director-123" }
+}
+```
 
-Phase 5 — `npm publish` — pending explicit human yes (remote write).
+### With budget ceiling
 
-Published on GitHub: https://github.com/VadimAib/pi-agent-director (branch `main`, version `0.1.0`).
+```json
+{
+  "task": "Analyze the whole codebase",
+  "maxTokens": 50000,
+  "maxCostUsd": 1.00
+}
+```
+
+## JSONL transcripts
+
+Each background job writes a transcript file as JSONL:
+
+```
+<tmpdir>/pi-agent-director-{uid}/{encoded-cwd}/{sessionId}/tasks/{jobId}.output
+```
+
+The first line is the initial user prompt; subsequent lines are appended as the child runs. Files are cleaned up automatically when the job finishes, errors, or is cancelled.
+
+## Cross-extension API
+
+Other Pi extensions can use `pi-agent-director` programmatically via the global symbol:
+
+```typescript
+const api = getSubagentsAPI(); // Symbol.for("pi:service:agent-director")
+api.spawn({ task: "Check for stale TODOs", agent: "worker" });
+api.listJobs();
+api.abort(jobId);
+api.steer(jobId, "new task");
+api.hasRunning();
+```
+
+## Installation
+
+Install the extension in Pi:
+
+```
+pi install ./index.ts
+```
+
+Or add it to your Pi settings under extensions. The extension exposes one tool: `director` (and `director-result` for collecting background job digests).
 
 ## License
 
 MIT.
-
----
-
-Last updated: 2025-01-15, version 0.1.0
