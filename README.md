@@ -246,7 +246,7 @@ Install the extension in Pi:
 ### From GitHub
 
 ```
-pi install https://github.com/VadimAib/pi-agent-director
+pi install https://github.com/pi-extensions/pi-agent-director
 ```
 
 or from a local checkout:

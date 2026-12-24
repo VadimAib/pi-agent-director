@@ -28,7 +28,7 @@
 ### Verification
 
 - `npm run typecheck` — passes
-- `npm test` — 147 tests across 10 files, all green
+- `npm test` — 153 tests across 10 files, all green
 - `npm run test:harness` — 7 scenarios, exit 0
 - Real-Pi integration: `task` mode → `ALL_OK`, `tasks[]` mode → `PARALLEL_A` + `PARALLEL_B`
 
