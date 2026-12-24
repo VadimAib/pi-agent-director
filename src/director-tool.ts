@@ -69,6 +69,7 @@ import {
 import { buildStepEntry } from "./ui.ts";
 import { publishSteer, STEER_CHANNEL, type SteerCommand } from "./steer.ts";
 import { evaluateCriterion, parseCriterion } from "./criterion.ts";
+import { type ConfinementIntegration, resolveConfinementLevel } from "./confinement.ts";
 
 /** Child clients captured per job so steer commands can cross the process boundary:
    cancel → client.abort(), newTask/switchModel/criterion → client.followUp(). */
@@ -137,6 +138,12 @@ export interface DirectorToolRuntime {
    * flag alone. Passed to `DispatchDeps.confirmKernel`.
    */
   confirmKernel?: (step: { label: string; agent: string; confinement?: string }) => Promise<boolean>;
+  /**
+   * Integration with the pi-confinement Pi extension (optional; undefined when not loaded).
+   * Its level is the default layer in the precedence chain
+   * `step > call > agent > pi-confinement extension`.
+   */
+  confinement: ConfinementIntegration | undefined;
 }
 
 /** Run a single steer iteration: spawn a child with the given agent/task and return the
@@ -276,6 +283,12 @@ export async function executeDirectorTool(
       ...(runtime.confirmKernel === undefined
         ? {}
         : { confirmKernel: runtime.confirmKernel as (step: { label: string; agent: string; confinement?: string }) => Promise<boolean> }),
+      // The pi-confinement extension level is the default layer (Q-confinement): the last
+      // in the precedence chain `step > call > agent > pi-confinement extension`.
+      // `"unavailable"` (probeError) fails closed in wrapWithSandboxArgv.
+      ...(runtime.confinement === undefined
+        ? {}
+        : { confinementLevel: resolveConfinementLevel(runtime.confinement) }),
       now: () => Date.now(),
       ...(jobId === undefined ? {} : { outputFilePath: jobOutputFile(jobId) }),
       ...(jobId === undefined ? {} : { outputInitialPrompt: jobInitialPrompt(jobId) }),

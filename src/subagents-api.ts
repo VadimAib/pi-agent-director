@@ -91,6 +91,27 @@ export function getSubagentsAPI(): SubagentsAPI | undefined {
   return (globalThis as any)[SUBAGENTS_API_KEY];
 }
 
+/** Protocol version for the typed cross-extension API envelope. */
+export const API_VERSION = 1;
+
+/** Typed envelope published alongside the raw Symbol.for API. */
+export interface SubagentsAPIEnvelope {
+  v: number;
+  api: SubagentsAPI;
+}
+
+/** Publish the SubagentsAPI with a versioned envelope. The raw Symbol.for key is kept
+ *  for backward compatibility; the versioned key lets consumers check the protocol. */
+export function publishSubagentsAPIVersioned(api: SubagentsAPI): void {
+  publishSubagentsAPI(api);
+  (globalThis as any)[Symbol.for("pi:service:agent-director:v1")] = { v: API_VERSION, api };
+}
+
+/** Retrieve the versioned SubagentsAPI envelope, or undefined. */
+export function getSubagentsAPIVersioned(): SubagentsAPIEnvelope | undefined {
+  return (globalThis as any)[Symbol.for("pi:service:agent-director:v1")];
+}
+
 /** The runtime the SubagentsAPI needs; index.ts supplies it from the factory closure. */
 export interface SubagentsRuntime {
   pi: ExtensionAPI;

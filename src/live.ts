@@ -160,6 +160,9 @@ export function clearStepWidget(labels?: readonly string[]): void {
 
 export function startStepTicker(): void {
   if (stepTicker !== undefined) return;
+  // Event-driven: only start the ticker when there is at least one running step.
+  // If no step is running, the ticker must not burn CPU.
+  if (![...activeSteps.values()].some((step) => step.status === "running")) return;
   stepTicker = setInterval(() => {
     renderStepWidget();
     if (![...activeSteps.values()].some((step) => step.status === "running")) stopStepTicker();

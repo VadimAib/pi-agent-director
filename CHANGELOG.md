@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.2.0] — 2026-12-24
+
+### Added
+
+- **Confinement integration (D7+)** (`src/confinement.ts`): `pi.events` channel `pi-confinement:state` integration with fail-closed on `"unavailable"`. Detects pi-confinement via its `confinement_status` tool and subscribes to state events on the host's shared event bus.
+- **Sandbox wrapping** (`src/runner.ts`): `wrapWithSandboxArgv()` loads the sandbox policy and wraps child spawns under `pi-confinement-core`'s `wrapSpawn`. `killTree()` kills a process tree for sandboxed children. `createClient()` wraps argv/env under the sandbox policy when the confinement level is not `"none"`.
+- **Confinement precedence** (`src/tool.ts`): chain `step > call > agent > pi-confinement extension > none`. `DispatchDeps.confinementLevel` accepts `"unavailable"` so fail-closed propagates through the chain.
+- **Wiring** (`src/director-tool.ts`, `src/index.ts`): `DirectorToolRuntime.confinement` field; `makeDeps` sets `confinementLevel` via `resolveConfinementLevel(runtime.confinement)`. Confinement integration created at factory level, disposed on `session_shutdown`.
+- Unit tests: `tests/confinement.test.ts` (18 tests).
+
+### Changed
+
+- `package.json`: added `pi-confinement-core` as optional peer dependency (`>=0.1.0 <2.0.0`, `optional: true`) and devDependency (`^0.1.0`).
+- `AGENTS.md`: added `src/confinement.ts` to layer map, added pi-confinement-core pointer.
+
+### Verification
+
+- `npm run typecheck` — passes
+- `npm test` — 137 tests across 8 files, all green
+- `npm run test:harness` — 7 scenarios, exit 0
+
 ## [0.1.0] — 2025-01-15
 
 ### Added

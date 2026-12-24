@@ -32,6 +32,7 @@ import type {
   RunRequest,
   SessionCounter,
 } from "./runner.ts";
+import type { ConfinementLevelWithUnavailable } from "./confinement.ts";
 
 export type DirectorMode = "single" | "tasks" | "chain" | "steer" | "cancel";
 
@@ -367,10 +368,10 @@ export interface DispatchDeps {
     agent: AgentConfig,
     model?: string,
     noSkills?: boolean,
-    confinement?: ConfinementLevel,
+    confinement?: ConfinementLevelWithUnavailable,
   ): Promise<{ client: ChildClient; confinementLevel?: string }>;
   runChild(request: RunRequest): Promise<RunOutcome>;
-  confinementLevel?: ConfinementLevel;
+  confinementLevel?: ConfinementLevelWithUnavailable;
   allowKernel?: boolean;
   confirmKernel?: (step: DirectorStep) => Promise<boolean>;
   signal?: AbortSignal;
@@ -514,7 +515,7 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
     const effectiveMaxTokens = Math.min(callLimits.maxTokens, remaining);
     const effectiveCallLimits: BudgetScope = { ...callLimits, maxTokens: effectiveMaxTokens };
 
-    const effectiveConfinement =
+    const effectiveConfinement: ConfinementLevelWithUnavailable | undefined =
       step.confinement ?? plan.confinement ?? agent.confinement ?? deps.confinementLevel;
 
     if (effectiveConfinement === "kernel") {

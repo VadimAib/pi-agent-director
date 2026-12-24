@@ -10,15 +10,17 @@
  * passthrough. A later row (D7+) adds `pi-confinement-core` wrapping here and only here.
  */
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RpcClient, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writeInitialEntry, appendEntry } from "./output-file.ts";
-import type { AgentConfig, ThinkingLevel } from "./agents.ts";
+import type { AgentConfig, ConfinementLevel, ThinkingLevel } from "./agents.ts";
 import { emptyBudget, recordUsage, addUsage, type BudgetScope, type BudgetState, type UsageTotals } from "./budget.ts";
 import type { BriefStatus } from "./result.ts";
+import type { ConfinementLevelWithUnavailable } from "./confinement.ts";
 
 export const RULES_ENV = "PI_AGENT_DIRECTOR_RULES";
 export const RULES_FILE = "rules.json";
@@ -95,6 +97,84 @@ export function readRulesFile(rulesPath: string | undefined): { file: RulesFile 
     return { error: `rules file version ${file.version} is not supported (expected ${RULES_VERSION})` };
   }
   return { file };
+}
+
+/**
+ * Wrap a spawn request under the sandbox policy, returning the `argv` and `env` that
+ * `RpcClient` should use. At level `"none"` (the default, no `.pi/sandbox.json`) returns
+ * `undefined` — no wrap, no runtime dependency on `pi-confinement-core`.
+ *
+ * `confinementLevel`, when provided, is the level reported by the pi-confinement Pi
+ * extension. `"unavailable"` fails closed: the function throws instead of falling back
+ * to an unsandboxed spawn. Any other level is reported through to the caller and used
+ * as the `describe` field when pi-confinement-core cannot be probed directly.
+ *
+ * The logical chain:
+ *   1. `wrapWithSandboxArgv(...)` loads the policy and calls `wrapSpawn`, which is
+ *      fail-closed: a failed probe throws, never falls back to running unsandboxed.
+ *   2. `cliPath: argv[0]`, `args: argv.slice(1)`, `env` are passed to `RpcClient`.
+ *   3. `describe` ("none" | "policy" | "srt (fs+net)") names the isolation level and goes
+ *      into the wake message.
+ *
+ * `pi-confinement-core` is loaded dynamically and is optional: when it is not installed,
+ * the function degrades to passthrough instead of crashing the extension.
+ */
+export async function wrapWithSandboxArgv(
+  command: string,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+  confinementLevel?: ConfinementLevelWithUnavailable,
+): Promise<{ argv: string[]; env: Record<string, string>; describe: string } | undefined> {
+  // Fail closed: pi-confinement says sandboxing is unavailable. Never fall back to
+  // an unsandboxed spawn — a headless child has no one to ask.
+  if (confinementLevel === "unavailable") {
+    throw new Error("confinement unavailable: pi-confinement refused sandboxing");
+  }
+
+  let policy: { level: ConfinementLevel };
+  try {
+    const mod = (await import("pi-confinement-core")) as unknown as {
+      loadPolicy: (cwd?: string) => Promise<{ level: ConfinementLevel }>;
+    };
+    policy = await mod.loadPolicy(cwd);
+  } catch {
+    // pi-confinement-core is not installed: no sandbox available. Degrade to passthrough.
+    return undefined;
+  }
+  if (policy.level === "none") return undefined;
+
+  const { wrapSpawn } = await import("pi-confinement-core");
+  const wrapped = await wrapSpawn({ command, args, cwd, env }, policy as never);
+  return {
+    argv: [wrapped.command, ...wrapped.args],
+    env: wrapped.env,
+    describe: wrapped.describe,
+  };
+}
+
+/** Kill a process tree: the wrapper and every descendant (used for sandboxed children). */
+export function killTree(pid: number): void {
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } catch {
+      // Nothing else to try on Windows.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // The process is already gone.
+    }
+  }
 }
 
 export interface ChildClient {
@@ -194,7 +274,7 @@ export async function createClient(
   extensionPath?: string,
   modelOverride?: string,
   noSkills = false,
-  confinementLevel?: string,
+  confinementLevel?: ConfinementLevelWithUnavailable,
 ): Promise<{ client: ChildClient; confinementLevel?: string }> {
   const handoff = writeRulesFile(agent.permissions ?? [], cwd);
   const cliPath = resolveHostCliPath();
@@ -207,10 +287,15 @@ export async function createClient(
   if (agent.temperature !== undefined) env.PI_AGENT_DIRECTOR_TEMPERATURE = String(agent.temperature);
   if (agent.seed !== undefined) env.PI_AGENT_DIRECTOR_SEED = String(agent.seed);
 
+  // Build the CLI arguments, then wrap them under the sandbox policy. The wrap returns
+  // the argv/env that RpcClient should use, plus a `describe` naming the isolation level.
   const args = buildArgs(agent, extensionPath, thinking, false, noSkills);
-  const finalCliPath = cliPath;
-  const finalArgs = args;
-  const finalEnv = env;
+  const wrapped =
+    cliPath === undefined ? undefined : await wrapWithSandboxArgv(cliPath, args, cwd, env, confinementLevel);
+  const wrappedLevel = wrapped?.describe;
+  const finalCliPath = wrapped?.argv[0] ?? cliPath;
+  const finalArgs = wrapped?.argv.slice(1) ?? args;
+  const finalEnv = wrapped?.env ?? env;
 
   const client = new RpcClient({
     cwd,
@@ -231,7 +316,7 @@ export async function createClient(
 
   return {
     client: client as unknown as ChildClient,
-    ...(confinementLevel === undefined ? {} : { confinementLevel }),
+    ...(wrappedLevel === undefined ? {} : { confinementLevel: wrappedLevel }),
   };
 }
 

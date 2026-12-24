@@ -100,6 +100,15 @@ api.steer(jobId, "new task");
 api.hasRunning();
 ```
 
+## Sandbox / confinement
+
+`pi-agent-director` integrates with the optional `pi-confinement` Pi extension and the `pi-confinement-core` package to sandbox child spawns.
+
+- **Optional peer dependency**: `pi-confinement-core` (`^0.1.0`, `optional: true`). When not installed, children run unsandboxed (passthrough) — zero runtime cost at the default `"none"` level.
+- **Event-bus integration**: `src/confinement.ts` subscribes to `pi-confinement:state` on `pi.events` and detects pi-confinement via its `confinement_status` tool. Fail-closed: when pi-confinement reports `unavailable` (`probeError`), child spawns are refused rather than falling back to unsandboxed execution.
+- **Precedence chain**: `step > call > agent > pi-confinement extension > none`. The `"unavailable"` level fails closed in `wrapWithSandboxArgv`.
+- **Sandbox wrapping**: `wrapWithSandboxArgv()` loads the policy via `loadPolicy()` and wraps spawns via `wrapSpawn()`. `killTree()` kills a process tree for sandboxed children (Windows: `taskkill /F /T /PID`; POSIX: process-group `SIGKILL`).
+
 ## Installation
 
 Install the extension in Pi:

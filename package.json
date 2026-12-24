@@ -21,14 +21,19 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:harness": "node tests/harness.mjs"
+    "test:harness": "node tests/harness.mjs",
+    "build": "tsc -p tsconfig.build.json"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.10.0 <2",
+    "pi-confinement-core": ">=0.1.0 <2.0.0",
     "typebox": ">=1.3.27 <2"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "pi-confinement-core": {
       "optional": true
     },
     "typebox": {
@@ -38,6 +43,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@types/node": "^22.19.0",
+    "pi-confinement-core": "^0.1.0",
     "typebox": "1.3.27",
     "typescript": "^5.9.0",
     "vitest": "^4.1.0"

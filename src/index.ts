@@ -36,7 +36,7 @@ import {
 import { enforceToolCall, type PermissionRule } from "./permissions.ts";
 import { readJobRecords, restoreBudget, appendJob } from "./records.ts";
 import { directorToolOutputSchema, type BriefOutcome } from "./result.ts";
-import { RULES_ENV, readRulesFile, inheritedModel } from "./runner.ts";
+import { RULES_ENV, readRulesFile, inheritedModel, splitModel } from "./runner.ts";
 import { publishSteer, publishSteerAck, subscribeSteer, STEER_CHANNEL, type SteerCommand } from "./steer.ts";
 import { directorResultParameters, directorParameters } from "./schema.ts";
 import { createMentionCache, discoverSkills } from "./skills.ts";
@@ -50,12 +50,13 @@ import {
   type ConfinementLevel,
   type SessionCounter,
 } from "./tool.ts";
+import { createConfinementIntegration, type ConfinementIntegration } from "./confinement.ts";
 import type { BriefDetails } from "./result.ts";
 import { agentsListing, agentListSuffix, buildCatalog, renderCall, renderResult, renderStepEntry, type StepEntry } from "./ui.ts";
 import { type DirectorJob, getRunningJobs, restoreJobs, setJob } from "./jobs.ts";
 import { createWake } from "./wake.ts";
 import { setUIContext, deleteActiveJob, clearStepWidget, setSessionLimits } from "./live.ts";
-import { createSubagentsAPI, publishSubagentsAPI, SUBAGENTS_API_KEY, type SubagentsAPI, type SubagentsRuntime } from "./subagents-api.ts";
+import { createSubagentsAPI, publishSubagentsAPI, publishSubagentsAPIVersioned, SUBAGENTS_API_KEY, type SubagentsAPI, type SubagentsRuntime } from "./subagents-api.ts";
 import { steerClients, pendingSteerCommands } from "./director-tool.ts";
 
 /** Read a numeric flag, ignoring anything that is not a positive number. */
@@ -126,6 +127,16 @@ export default function directorExtension(pi: ExtensionAPI): void {
    * again.
    */
   let kernelApproved = false;
+
+  /**
+   * Integration with the pi-confinement Pi extension. Detects whether pi-confinement
+   * is loaded (its `confinement_status` tool is registered) and subscribes to its
+   * confinement-state events on the host's shared event bus. The level is handed to
+   * every child run so the sandbox level in digests and wake messages matches what
+   * the user sees in the pi-confinement status line. Fail closed: `unavailable`
+   * refuses to spawn an unsandboxed child.
+   */
+  const confinement = createConfinementIntegration(pi);
 
   const sessionLimits = (): BudgetScope => {
     // No ceiling by default (Q84): a run is bounded by what the caller sets, by the model's
@@ -201,14 +212,38 @@ export default function directorExtension(pi: ExtensionAPI): void {
     }
 
     // Child role: subscribe to steer commands on the shared event bus. A running child
-    // extension can receive newTask, switchModel, cancel and criterion commands from the
-    // parent and act on them mid-run (D6, option b). Actual command handling is deferred;
-    // this session acknowledges receipt and stores the command with the job.
+    // acts on newTask / switchModel / cancel / criterion mid-run (D6, option b).
     if (childRole) {
+      let abortChild: (() => void) | undefined;
       const unsubscribe = subscribeSteer(pi.events, (command) => {
         pendingSteer.set(command.jobId, command);
         void publishSteerAck(pi.events, command.jobId, true);
+
+        switch (command.type) {
+          case "newTask": {
+            // Replace the running child's task mid-run: inject as a follow-up user message.
+            pi.sendUserMessage(command.task, { deliverAs: "followUp" });
+            break;
+          }
+          case "switchModel": {
+            // Change the child's model mid-run without stopping the session.
+            const { provider, model } = splitModel(command.model);
+            void pi.setModel({ provider, id: model } as any);
+            break;
+          }
+          case "cancel":
+            // Abort the current turn.
+            abortChild?.();
+            break;
+          case "criterion":
+            // Remember the iterate-until expression; the child's run loop evaluates it
+            // after each step (criterion.ts). Stored with the job for the parent to read.
+            pendingSteer.set(command.jobId, { ...command, type: "criterion" });
+            break;
+        }
       });
+      // Capture the session's abort so steer cancel can stop the current turn.
+      abortChild = ctx.abort.bind(ctx);
       // Keep the subscription alive for the session; unsubscribe on shutdown.
       pi.on("session_shutdown", async () => {
         unsubscribe();
@@ -248,7 +283,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
         parentModel,
         scheduleReport: wake.schedule,
       });
-      publishSubagentsAPI(subagentsAPI);
+      publishSubagentsAPIVersioned(subagentsAPI);
     }
   });
 
@@ -320,6 +355,13 @@ export default function directorExtension(pi: ExtensionAPI): void {
     if (subagentsAPI !== undefined) {
       delete (globalThis as any)[SUBAGENTS_API_KEY];
       subagentsAPI = undefined;
+    }
+    // Release the pi-confinement event-bus subscription on teardown. Best-effort: a
+    // failed dispose must not block shutdown.
+    try {
+      confinement.dispose();
+    } catch {
+      // Teardown must complete regardless.
     }
     // Abort all running jobs so no child outlives the session.
     for (const [jobId, job] of getRunningJobs()) {
@@ -430,6 +472,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
           extensionEntry: EXTENSION_ENTRY,
           allowKernel,
           confirmKernel,
+          confinement,
         },
         params,
         signal,
