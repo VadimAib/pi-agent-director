@@ -104,11 +104,28 @@ api.hasRunning();
 
 Install the extension in Pi:
 
+### From GitHub
+
+```
+pi install https://github.com/VadimAib/pi-agent-director
+```
+
+or from a local checkout:
+
 ```
 pi install ./index.ts
 ```
 
-Or add it to your Pi settings under extensions. The extension exposes one tool: `director` (and `director-result` for collecting background job digests).
+### From npm
+
+Coming soon. The package is not yet published to npm. When released, install with:
+
+```
+npm install pi-agent-director
+pi install pi-agent-director
+```
+
+or add it to your Pi settings under extensions.
 
 ## License
 
