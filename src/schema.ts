@@ -38,6 +38,8 @@ const stepSchema = Type.Object(
     maxTokens: Type.Optional(Type.Number()),
     maxCostUsd: Type.Optional(Type.Number()),
     confinement: confinementSchema,
+    /** When true, the child runs in an isolated temporary directory with only built-in tools. */
+    isolated: Type.Optional(Type.Boolean()),
   },
   { required: ["task"] },
 );
@@ -76,6 +78,18 @@ export const directorParameters = Type.Object({
       },
       { required: ["jobId"] },
     ),
+  ),
+  /** Call-level label for a single `task` (mode `task`). Used in the envelope and widget instead of the agent name. */
+  label: Type.Optional(Type.String({ description: "Call-level label for the single task." })),
+  /** Call-scoped context block prepended to the child prompt (mode `task`, `tasks`, `chain`). */
+  context: Type.Optional(
+    Type.String({ description: "Context block prepended to the child prompt." }),
+  ),
+  /** Path to a prior session JSONL file to resume from. Requires `resumedStepIndex`. */
+  resume: Type.Optional(Type.String({ description: "Path to a prior session JSONL file to resume from." })),
+  /** Index of the step to reopen when resuming; requires `resume`. Must be within the step range. */
+  resumedStepIndex: Type.Optional(
+    Type.Number({ description: "Step index to reopen when resuming; requires `resume`." }),
   ),
   skills: Type.Optional(Type.Array(Type.String(), { description: "Skills to arm." })),
   model: Type.Optional(

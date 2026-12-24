@@ -58,6 +58,7 @@ import { createWake } from "./wake.ts";
 import { setUIContext, deleteActiveJob, clearStepWidget, setSessionLimits } from "./live.ts";
 import { createSubagentsAPI, publishSubagentsAPI, publishSubagentsAPIVersioned, SUBAGENTS_API_KEY, type SubagentsAPI, type SubagentsRuntime } from "./subagents-api.ts";
 import { steerClients, pendingSteerCommands } from "./director-tool.ts";
+import { loadSettings, type DirectorSettings, DEFAULT_SETTINGS } from "./settings.ts";
 
 /** Read a numeric flag, ignoring anything that is not a positive number. */
 function numericFlag(pi: ExtensionAPI, name: string): number | undefined {
@@ -66,15 +67,12 @@ function numericFlag(pi: ExtensionAPI, name: string): number | undefined {
   return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** Read `directorAllowKernel` from the host's `settings.json`. Missing file or bad JSON is
- *  not an error: the flag alone still governs. Returns `true` only when the setting is
- *  explicitly `true`. */
+/** Read `directorAllowKernel` from persistent settings (personal + project). Missing file
+ *  or bad JSON is not an error: the flag alone still governs. Returns `true` only when the
+ *  setting is explicitly `true`. */
 function readSettingsAllowKernel(): boolean {
   try {
-    const settingsPath = join(getAgentDir(), "settings.json");
-    const content = readFileSync(settingsPath, "utf-8");
-    const settings = JSON.parse(content);
-    return settings.directorAllowKernel === true;
+    return loadSettings(process.cwd()).directorAllowKernel === true;
   } catch {
     return false;
   }
@@ -127,6 +125,8 @@ export default function directorExtension(pi: ExtensionAPI): void {
    * again.
    */
   let kernelApproved = false;
+  /** Persistent settings loaded from personal + project layers; project overrides global. */
+  let sessionSettings: DirectorSettings = { ...DEFAULT_SETTINGS };
 
   /**
    * Integration with the pi-confinement Pi extension. Detects whether pi-confinement
@@ -170,10 +170,12 @@ export default function directorExtension(pi: ExtensionAPI): void {
     type: "string",
   });
 
-  /** Concurrency limit for `tasks[]`, from the flag, clamped to the step ceiling. */
+  /** Concurrency limit for `tasks[]`, from the flag, clamped to the step ceiling.
+   *  Falls back to the persistent `maxConcurrent` setting when the flag is absent. */
   const concurrency = (): number => {
     const value = numericFlag(pi, MAX_CONCURRENT_FLAG);
-    return value === undefined ? MAX_CONCURRENT : Math.min(value, MAX_STEPS);
+    const defaultValue = sessionSettings.maxConcurrent ?? MAX_CONCURRENT;
+    return value === undefined ? Math.min(defaultValue, MAX_STEPS) : Math.min(value, MAX_STEPS);
   };
 
   /**
@@ -248,6 +250,11 @@ export default function directorExtension(pi: ExtensionAPI): void {
       pi.on("session_shutdown", async () => {
         unsubscribe();
       });
+    }
+
+    // Parent role: load persistent settings (personal + project, project overrides global).
+    if (!childRole) {
+      sessionSettings = loadSettings(ctx.cwd);
     }
 
     // Parent role: recover the session budget from the branch, never from message sums.

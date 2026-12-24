@@ -30,6 +30,13 @@ export function looksLikePiEntry(path: string): boolean {
   return /(?:^|[\\/])pi-coding-agent[\\/]|pi-launcher\.(?:c|m)?js$/.test(path);
 }
 
+/** Detects whether the extension is running from a checkout (`pi -ne -e ./index.ts`)
+ *  rather than an installed npm package. When true, child processes should be spawned
+ *  with `-ne --extension <path>` to avoid conflicts with the installed copy. */
+export function isCheckoutEntry(extensionPath: string = fileURLToPath(import.meta.url)): boolean {
+  return !extensionPath.includes("node_modules") && extensionPath.endsWith(".ts");
+}
+
 export function resolveHostCliPath(
   argv1: string | undefined = process.argv[1],
   resolvePackage: () => string = () => import.meta.resolve("@earendil-works/pi-coding-agent"),
@@ -239,13 +246,16 @@ export function buildArgs(
   thinking: ThinkingLevel | undefined = agent.thinking,
   noExtensions = false,
   noSkills = false,
+  isolated = false,
 ): string[] {
   const args: string[] = [];
-  if (agent.extensions === false || noExtensions) args.push("-ne");
+  if (agent.extensions === false || noExtensions || isolated) args.push("-ne");
   if (noSkills) args.push("--no-skills");
   if (extensionPath !== undefined) args.push("--extension", extensionPath);
   if (thinking !== undefined) args.push("--thinking", thinking);
-  if (agent.tools !== undefined) {
+  if (isolated) {
+    args.push("--no-tools");
+  } else if (agent.tools !== undefined) {
     if (agent.tools.length === 0) args.push("--no-tools");
     else args.push("--tools", agent.tools.join(","));
   }
@@ -275,6 +285,7 @@ export async function createClient(
   modelOverride?: string,
   noSkills = false,
   confinementLevel?: ConfinementLevelWithUnavailable,
+  isolated = false,
 ): Promise<{ client: ChildClient; confinementLevel?: string }> {
   const handoff = writeRulesFile(agent.permissions ?? [], cwd);
   const cliPath = resolveHostCliPath();
@@ -289,7 +300,7 @@ export async function createClient(
 
   // Build the CLI arguments, then wrap them under the sandbox policy. The wrap returns
   // the argv/env that RpcClient should use, plus a `describe` naming the isolation level.
-  const args = buildArgs(agent, extensionPath, thinking, false, noSkills);
+  const args = buildArgs(agent, extensionPath, thinking, isCheckoutEntry(extensionPath) || isolated, noSkills, isolated);
   const wrapped =
     cliPath === undefined ? undefined : await wrapWithSandboxArgv(cliPath, args, cwd, env, confinementLevel);
   const wrappedLevel = wrapped?.describe;
@@ -446,6 +457,7 @@ export interface RunRequest {
   context?: string;
   model?: string;
   confinementLevel?: string;
+  isolated?: boolean;
   client: ChildClient;
   skillPointers?: readonly string[];
   onUsage?: (usage: UsageTotals) => void;
@@ -501,13 +513,22 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
   let aborted = false;
   let childUsage: UsageTotals | undefined;
 
+  // Isolated run: child works in a temporary directory instead of the parent's cwd,
+  // so it cannot accidentally modify files in the parent session's working directory.
+  let isolatedDir: string | undefined;
+  let effectiveCwd = request.cwd;
+  if (request.isolated) {
+    isolatedDir = mkdtempSync(join(tmpdir(), "pi-agent-director-iso-"));
+    effectiveCwd = isolatedDir;
+  }
+
   // Output file: write the initial user prompt entry when a path is configured.
   if (request.outputFilePath !== undefined && request.outputInitialPrompt !== undefined) {
     writeInitialEntry(
       request.outputFilePath,
       request.outputFilePath,
       request.outputInitialPrompt,
-      request.cwd,
+      effectiveCwd,
     );
   }
 
@@ -525,7 +546,7 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
         type: record.type === "compaction_end" ? "toolResult" : "assistant",
         message: event,
         timestamp: new Date().toISOString(),
-        cwd: request.cwd,
+        cwd: effectiveCwd,
       });
     }
 
@@ -611,6 +632,14 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
       await client.stop();
     } catch {
       // The child is already gone; a stop failure must not mask the real outcome.
+    }
+    // Clean up the isolated temporary directory after the child stops.
+    if (isolatedDir !== undefined) {
+      try {
+        rmSync(isolatedDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup; a leftover temp dir must not mask the outcome.
+      }
     }
   }
 

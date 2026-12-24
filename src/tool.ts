@@ -72,6 +72,7 @@ export interface DirectorStep {
   maxTokens?: number;
   maxCostUsd?: number;
   confinement?: ConfinementLevel;
+  isolated?: boolean;
 }
 
 export interface DirectorPlan {
@@ -85,6 +86,14 @@ export interface DirectorPlan {
   confinement?: ConfinementLevel;
   steer?: { jobId: string; task: string; criterion?: string };
   cancel?: { jobId: string };
+  /** Call-level label for a single `task` (mode `task`). */
+  label?: string;
+  /** Call-scoped context block prepended to the child prompt. */
+  context?: string;
+  /** Path to a prior session JSONL file to resume from. Requires `resumedStepIndex`. */
+  resume?: string;
+  /** Index of the step to reopen when resuming; requires `resume`. */
+  resumedStepIndex?: number;
 }
 
 export interface DirectorJobControl {
@@ -192,6 +201,12 @@ function parseStep(
     stepConfinement = parsed.level;
   }
 
+  let stepIsolated: boolean | undefined;
+  if (entry.isolated !== undefined && typeof entry.isolated !== "boolean") {
+    return { error: `${where}.isolated must be a boolean` };
+  }
+  stepIsolated = entry.isolated;
+
   return {
     step: {
       agent,
@@ -203,6 +218,7 @@ function parseStep(
       ...(stepMaxTokens === undefined ? {} : { maxTokens: stepMaxTokens }),
       ...(stepMaxCostUsd === undefined ? {} : { maxCostUsd: stepMaxCostUsd }),
       ...(stepConfinement === undefined ? {} : { confinement: stepConfinement }),
+      ...(stepIsolated === undefined ? {} : { isolated: stepIsolated }),
     },
   };
 }
@@ -312,6 +328,12 @@ export function planDirector(
 
   const plan: DirectorPlan = { mode, steps, ...(steer === undefined ? {} : { steer }), ...(cancel === undefined ? {} : { cancel }) };
 
+  // Call-level label for a single `task` (mode `task`).
+  if (mode === "single" && args.label !== undefined) {
+    const labelVal = nonEmpty(args.label);
+    if (labelVal !== undefined) plan.label = labelVal;
+  }
+
   if (args.skills !== undefined) {
     if (!Array.isArray(args.skills)) return { error: '"skills" must be an array of skill names' };
     const skills: string[] = [];
@@ -353,6 +375,38 @@ export function planDirector(
     plan.confinement = parsed.level;
   }
 
+  // Call-scoped context block prepended to the child prompt.
+  if (args.context !== undefined) {
+    const context = nonEmpty(args.context);
+    if (context === undefined) return { error: '"context" must be a non-empty string' };
+    plan.context = context;
+  }
+
+  // resume / resumedStepIndex: mutually dependent, index must be in range.
+  if (args.resume !== undefined || args.resumedStepIndex !== undefined) {
+    const resume = nonEmpty(args.resume);
+    if (resume === undefined) return { error: '"resume" must be a non-empty string' };
+    const resumedStepIndexRaw = args.resumedStepIndex;
+    if (resumedStepIndexRaw === undefined || typeof resumedStepIndexRaw !== "number") {
+      return { error: '"resumedStepIndex" is required when "resume" is set' };
+    }
+    if (!Number.isInteger(resumedStepIndexRaw) || resumedStepIndexRaw < 0) {
+      return { error: '"resumedStepIndex" must be a non-negative integer' };
+    }
+    plan.resume = resume;
+    plan.resumedStepIndex = resumedStepIndexRaw;
+
+    const stepCount =
+      plan.mode === "single" ? 1 : plan.mode === "tasks" || plan.mode === "chain"
+        ? plan.steps.length
+        : 0;
+    if (stepCount > 0 && resumedStepIndexRaw >= stepCount) {
+      return {
+        error: `"resumedStepIndex" ${resumedStepIndexRaw} is out of range; ${plan.mode} has ${stepCount} step(s)`,
+      };
+    }
+  }
+
   return { plan };
 }
 
@@ -369,6 +423,7 @@ export interface DispatchDeps {
     model?: string,
     noSkills?: boolean,
     confinement?: ConfinementLevelWithUnavailable,
+    isolated?: boolean,
   ): Promise<{ client: ChildClient; confinementLevel?: string }>;
   runChild(request: RunRequest): Promise<RunOutcome>;
   confinementLevel?: ConfinementLevelWithUnavailable;
@@ -561,6 +616,7 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         effectiveModel,
         noSkills,
         effectiveConfinement,
+        step.isolated ?? agent.isolated ?? false,
       );
       let stepLiveTokens = 0;
       return await deps.runChild({
@@ -576,6 +632,7 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
         ...(deps.outputFilePath === undefined ? {} : { outputFilePath: deps.outputFilePath }),
         ...(deps.outputInitialPrompt === undefined ? {} : { outputInitialPrompt: deps.outputInitialPrompt }),
+        ...(step.isolated === undefined && agent.isolated === undefined ? {} : { isolated: step.isolated ?? agent.isolated }),
         client,
         skillPointers: deps.skillPointers(agent, callSkills),
         onUsage: (usage) => {

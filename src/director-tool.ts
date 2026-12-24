@@ -64,6 +64,7 @@ import {
   type ExecutionResult,
   type SessionCounter,
   type DirectorStep,
+  type DirectorMode,
   toOutcome,
 } from "./tool.ts";
 import { buildStepEntry } from "./ui.ts";
@@ -77,6 +78,64 @@ export const steerClients = new Map<string, ChildClient>();
 
 /** Steer commands that arrived before the job's client was created; flushed on capture. */
 export const pendingSteerCommands = new Map<string, SteerCommand[]>();
+
+/** Lifecycle event names published on `pi.events` for other extensions to subscribe. */
+export const DIRECTOR_EVENTS = {
+  started: "director:started",
+  activity: "director:activity",
+  completed: "director:completed",
+  failed: "director:failed",
+  compacted: "director:compacted",
+} as const;
+
+interface DirectorEventStarted {
+  jobId: string;
+  label: string | undefined;
+  agent: string | undefined;
+  mode: DirectorMode;
+  startedAt: number;
+}
+
+interface DirectorEventActivity {
+  jobId: string;
+  label: string;
+  stepIndex: number;
+  totalSteps: number;
+  tokens: number;
+  contextPercent: number | undefined;
+}
+
+interface DirectorEventCompleted {
+  jobId: string;
+  label: string | undefined;
+  status: string;
+  tokens: number;
+  cost: number | undefined;
+  durationMs: number;
+  contextPercent: number | undefined;
+}
+
+interface DirectorEventFailed {
+  jobId: string;
+  label: string | undefined;
+  error: string;
+  durationMs: number;
+}
+
+interface DirectorEventCompacted {
+  jobId: string | undefined;
+  tokens: number;
+}
+
+/** Emit a lifecycle event on the shared event bus. Best-effort: a failed emit must not
+ *  break the tool call. */
+function emitDirectorEvent(pi: ExtensionAPI, event: string, payload: unknown): void {
+  try {
+    pi.events.emit(event, payload);
+  } catch {
+    // Observability must never break execution.
+  }
+}
 
 /** Deliver a steer command to a running child process. Returns true when the client
  *  was found and the delivery was initiated. */
@@ -257,7 +316,7 @@ export async function executeDirectorTool(
         planSkills(skills.skills, agent.skills, callSkills, runtime.lastUserPrompt).pointers,
       noSkills: (agent, callSkills) =>
         planSkills(skills.skills, agent.skills, callSkills, runtime.lastUserPrompt).disabled,
-      createClient: async (agent, model, noSkills, confinement) => {
+      createClient: async (agent, model, noSkills, confinement, isolated) => {
         const result = await createClient(
           agent,
           runtime.ctx.cwd,
@@ -269,6 +328,7 @@ export async function executeDirectorTool(
           model,
           noSkills,
           confinement,
+          isolated,
         );
         if (jobId !== undefined) {
           steerClients.set(jobId, result.client);
@@ -455,6 +515,15 @@ export async function executeDirectorTool(
         durationMs: endedAt - (targetJob.startedAt ?? endedAt),
         at: endedAt,
       });
+      emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.completed, {
+        jobId: targetJobId,
+        label: lastOutcome?.label,
+        status: "completed",
+        tokens: lastOutcome?.tokens ?? 0,
+        cost: lastOutcome?.cost,
+        durationMs: endedAt - (targetJob.startedAt ?? endedAt),
+        contextPercent: lastOutcome?.contextPercent,
+      });
       runtime.scheduleReport();
 
       return {
@@ -512,6 +581,13 @@ export async function executeDirectorTool(
       startedAt,
     });
     appendJob(runtime.pi, { jobId, status: "running", at: Date.now() });
+    emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.started, {
+      jobId,
+      label: pendingSteps[0]?.label,
+      agent: pendingSteps[0]?.agent,
+      mode: plan.mode,
+      startedAt,
+    });
 
     // Write the initial prompt to the JSONL output file.
     writeInitialEntry(jobOutputFile(jobId), jobId, jobInitialPrompt(jobId), runtime.ctx.cwd);
@@ -536,6 +612,15 @@ export async function executeDirectorTool(
         renderStepWidget();
         recordChildUsage(outcome);
         appendStepEntry(runtime.pi, buildStepEntry(outcome));
+        const index = jobSteps.length - 1;
+        emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.activity, {
+          jobId,
+          label: outcome.label,
+          stepIndex: index,
+          totalSteps: plan.steps.length,
+          tokens: outcome.tokens,
+          contextPercent: outcome.contextPercent,
+        });
       },
       (label, tokens, index, total) => {
         // Live tokens for a running step: redraw the widget so the count moves in
@@ -561,6 +646,12 @@ export async function executeDirectorTool(
           outputFilePaths.delete(jobId);
           outputFileInitialPrompts.delete(jobId);
           appendJob(runtime.pi, { jobId, status: "failed", error: result.refused, durationMs: endedAt - startedAt, at: endedAt });
+          emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.failed, {
+            jobId,
+            label: pendingSteps[0]?.label,
+            error: result.refused,
+            durationMs: endedAt - startedAt,
+          });
           runtime.scheduleReport();
           return;
         }
@@ -605,6 +696,15 @@ export async function executeDirectorTool(
         });
         // The digest reaches the session on its own; the model never has to poll (Q108).
         runtime.scheduleReport();
+        emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.completed, {
+          jobId,
+          label: lastOutcome.label,
+          status: "completed",
+          tokens: lastOutcome.tokens,
+          cost: lastOutcome.cost,
+          durationMs: endedAt - startedAt,
+          contextPercent: lastOutcome.contextPercent,
+        });
         cleanupOutputFile(jobOutputFile(jobId));
         outputFilePaths.delete(jobId);
         outputFileInitialPrompts.delete(jobId);
@@ -619,6 +719,12 @@ export async function executeDirectorTool(
         outputFilePaths.delete(jobId);
         outputFileInitialPrompts.delete(jobId);
         appendJob(runtime.pi, { jobId, status: "failed", error: String(error), durationMs: endedAt - startedAt, at: endedAt });
+        emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.failed, {
+          jobId,
+          label: pendingSteps[0]?.label,
+          error: String(error),
+          durationMs: endedAt - startedAt,
+        });
         runtime.scheduleReport();
       } finally {
         // Persist the cumulative session spend even when the job failed or was refused.

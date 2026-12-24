@@ -41,6 +41,7 @@ export interface AgentConfig {
   seed?: number;
   systemPrompt: string;
   confinement?: ConfinementLevel;
+  isolated?: boolean;
   source: "project" | "global" | "package";
   filePath: string;
 }
@@ -71,12 +72,12 @@ const KNOWN_FIELDS: ReadonlySet<string> = new Set([
   "temperature",
   "seed",
   "confinement",
+  "isolated",
 ]);
 
 const REJECTED_FIELDS: Record<string, string> = {
   max_turns: '"max_turns" is not supported in v1; the token and cost ceilings replace the turn limit',
   inherit_context: '"inherit_context" is not supported in v1',
-  isolated: '"isolated" is not supported in v1; use tools, extensions and skills to scope a child',
 };
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = [
@@ -243,6 +244,12 @@ export function parseAgentFile(
   if (seed !== undefined) agent.seed = seed;
 
   if (confinementRaw !== undefined) agent.confinement = confinementRaw as ConfinementLevel;
+
+  const isolatedRaw = frontmatter.isolated;
+  if (isolatedRaw !== undefined && typeof isolatedRaw !== "boolean") {
+    return { error: '"isolated" must be a boolean' };
+  }
+  if (isolatedRaw !== undefined) agent.isolated = isolatedRaw;
 
   return { agent };
 }

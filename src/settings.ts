@@ -19,12 +19,15 @@ export interface DirectorSettings {
   defaultMaxTurns: number;
   /** Grace turns allowed after a budget wrap-up before abort. */
   graceTurns: number;
+  /** Allow children to run at the kernel confinement level. */
+  directorAllowKernel: boolean;
 }
 
 export const DEFAULT_SETTINGS: DirectorSettings = {
   maxConcurrent: 4,
   defaultMaxTurns: 0,
   graceTurns: 1,
+  directorAllowKernel: false,
 };
 
 const PERSONAL_SETTINGS_FILE = "settings.json";
@@ -69,6 +72,10 @@ function readSettingsFile(path: string): DirectorSettings | undefined {
       typeof record.graceTurns === "number" && Number.isInteger(record.graceTurns) && record.graceTurns >= 0
         ? record.graceTurns
         : DEFAULT_SETTINGS.graceTurns,
+    directorAllowKernel:
+      typeof record.directorAllowKernel === "boolean"
+        ? record.directorAllowKernel
+        : DEFAULT_SETTINGS.directorAllowKernel,
   };
 }
 
