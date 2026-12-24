@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.3] — 2026-12-24
+
+### Fixed
+
+- `package.json`: removed self-dependency `pi-agent-director` from its own `dependencies` (entry persisted from 1.1.0 despite changelog claiming removal).
+- `package.json`: `files` now includes `.pi/agents/` and `.pi/skills/` so specialized agents (`worker`, `reviewer`, `coder`, `tester`, `security-auditor`, `explorer`) and skills (`code-review`, `test-writing`, `security-scan`) ship with the npm package. Previously only `src/` and `index.ts` were bundled, so `npm install pi-agent-director` left scenarios 6 and 7 unable to resolve agents/skills.
+
 ## [1.1.2] — 2026-12-24
 
 ### Fixed
