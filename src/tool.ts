@@ -29,6 +29,7 @@ import {
 import type { BriefOutcome } from "./result.ts";
 import type {
   ChildClient,
+  ParentDefaults,
   RunOutcome,
   RunRequest,
   SessionCounter,
@@ -85,6 +86,9 @@ export interface DirectorPlan {
   maxCostUsd?: number;
   timeoutMs?: number;
   confinement?: ConfinementLevel;
+  /** Call-level isolation (mode `task`, `tasks`, `chain`): every step runs isolated
+   *  unless a step overrides it; the agent's frontmatter applies when neither is set. */
+  isolated?: boolean;
   steer?: { jobId: string; task: string; criterion?: string };
   cancel?: { jobId: string };
   /** Call-level label for a single `task` (mode `task`). */
@@ -376,6 +380,16 @@ export function planDirector(
     plan.confinement = parsed.level;
   }
 
+  // Call-level isolation: applies to every step unless a step overrides it. String
+  // "true"/"false" forms are repaired upstream by normalizeToolArgs, so a non-boolean
+  // here is a genuine validation failure, not a serialisation quirk.
+  if (args.isolated !== undefined) {
+    if (typeof args.isolated !== "boolean") {
+      return { error: '"isolated" must be a boolean' };
+    }
+    plan.isolated = args.isolated;
+  }
+
   // Call-scoped context block prepended to the child prompt.
   if (args.context !== undefined) {
     const context = nonEmpty(args.context);
@@ -421,16 +435,23 @@ export interface DispatchDeps {
   noSkills?(agent: AgentConfig, callSkills: readonly string[] | undefined): boolean;
   createClient(
     agent: AgentConfig,
-    model?: string,
+    cwd?: string,
+    parent?: ParentDefaults,
+    extensionPath?: string,
+    modelOverride?: string,
     noSkills?: boolean,
     confinement?: ConfinementLevelWithUnavailable,
     isolated?: boolean,
-  ): Promise<{ client: ChildClient; confinementLevel?: string }>;
+  ): Promise<{ client: ChildClient; confinementLevel?: string; isolatedCwd?: string }>;
   runChild(request: RunRequest): Promise<RunOutcome>;
   confinementLevel?: ConfinementLevelWithUnavailable;
   allowKernel?: boolean;
   confirmKernel?: (step: DirectorStep) => Promise<boolean>;
   signal?: AbortSignal;
+  /** Path to the extension entry point. When the extension runs from a checkout
+   *  (`pi -ne -e ./index.ts`), children must be spawned with `-ne --extension <path>`
+   *  so they load the checkout copy instead of the installed npm package. */
+  extensionEntry?: string;
   onStep?(outcome: BriefOutcome, index: number, total: number): void;
   onUsage?(label: string, tokens: number, index: number, total: number): void;
   now(): number;
@@ -459,6 +480,7 @@ export function toOutcome(
     contextPercent: run.contextPercent,
     sessionFile: run.sessionFile,
     confinementLevel: run.confinementLevel,
+    ...(run.isolated === undefined ? {} : { isolated: run.isolated }),
     sessionRemaining,
     budgetSource,
     ...(run.budgetReason === undefined ? {} : { budgetReason: run.budgetReason }),
@@ -614,12 +636,17 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
       const callSkills =
         step.skills === undefined ? plan.skills : unionStringArrays(plan.skills, step.skills);
       const noSkills = deps.noSkills?.(agent, callSkills) ?? false;
-      const { client, confinementLevel } = await deps.createClient(
+      // Isolation precedence: step > call > agent frontmatter (mirrors `confinement`).
+      const effectiveIsolated = step.isolated ?? plan.isolated ?? agent.isolated ?? false;
+      const { client, confinementLevel, isolatedCwd } = await deps.createClient(
         agent,
+        deps.cwd,
+        undefined,
+        deps.extensionEntry,
         effectiveModel,
         noSkills,
         effectiveConfinement,
-        step.isolated ?? agent.isolated ?? false,
+        effectiveIsolated,
       );
       let stepLiveTokens = 0;
       return await deps.runChild({
@@ -633,9 +660,10 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         ...(plan.timeoutMs === undefined ? {} : { timeoutMs: plan.timeoutMs }),
         ...(deps.signal === undefined ? {} : { signal: deps.signal }),
         ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+        ...(isolatedCwd === undefined ? {} : { isolatedCwd }),
         ...(deps.outputFilePath === undefined ? {} : { outputFilePath: deps.outputFilePath }),
         ...(deps.outputInitialPrompt === undefined ? {} : { outputInitialPrompt: deps.outputInitialPrompt }),
-        ...(step.isolated === undefined && agent.isolated === undefined ? {} : { isolated: step.isolated ?? agent.isolated }),
+        isolated: effectiveIsolated,
         client,
         skillPointers: deps.skillPointers(agent, callSkills),
         onUsage: (usage) => {
@@ -733,6 +761,25 @@ function asTaskObject(entry: unknown): unknown {
   return entry;
 }
 
+/** Fields that are booleans in the schema. Models frequently serialize them as the
+ *  strings "true"/"false"; strict validation would reject that, so the strings are
+ *  repaired here, before `planDirector` runs. */
+const BOOLEAN_TOOL_FIELDS: ReadonlySet<string> = new Set(["isolated", "writes"]);
+
+/** Coerce "true"/"false" strings to booleans on the known boolean fields of `record`.
+ *  Returns a copy (never mutates the input) and whether anything changed. */
+function coerceBooleanFields(record: Record<string, unknown>): { value: Record<string, unknown>; changed: boolean } {
+  const value: Record<string, unknown> = { ...record };
+  let changed = false;
+  for (const [key, raw] of Object.entries(value)) {
+    if (BOOLEAN_TOOL_FIELDS.has(key) && (raw === "true" || raw === "false")) {
+      value[key] = raw === "true";
+      changed = true;
+    }
+  }
+  return { value, changed };
+}
+
 function normalizeStepList(value: unknown): unknown {
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -778,6 +825,32 @@ export function normalizeToolArgs(input: unknown): unknown {
     const normalized = normalizeStepList(value);
     if (normalized !== value) {
       next[field] = normalized;
+      changed = true;
+    }
+  }
+  // Repair string booleans: at call level (`isolated`) and per step (`isolated`,
+  // `writes`). Without this, a model that serializes `isolated: "true"` gets a strict
+  // validation error instead of the requested isolation.
+  const coercedTop = coerceBooleanFields(next);
+  if (coercedTop.changed) {
+    Object.assign(next, coercedTop.value);
+    changed = true;
+  }
+  for (const field of ["tasks", "chain"] as const) {
+    const list = next[field];
+    if (!Array.isArray(list)) continue;
+    let replaced = false;
+    const coercedList = list.map((step) => {
+      if (typeof step !== "object" || step === null || Array.isArray(step)) return step;
+      const coerced = coerceBooleanFields(step as Record<string, unknown>);
+      if (coerced.changed) {
+        replaced = true;
+        return coerced.value;
+      }
+      return step;
+    });
+    if (replaced) {
+      next[field] = coercedList;
       changed = true;
     }
   }

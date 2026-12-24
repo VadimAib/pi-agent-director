@@ -6,7 +6,15 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { planDirector, type DirectorPlan } from "../src/tool.ts";
+import {
+  executePlan,
+  normalizeToolArgs,
+  planDirector,
+  type DirectorPlan,
+  type DispatchDeps,
+} from "../src/tool.ts";
+import type { ChildClient } from "../src/runner.ts";
+import type { AgentConfig } from "../src/agents.ts";
 
 function agent(name: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -139,5 +147,188 @@ describe("planDirector", () => {
       const plan = unwrapPlan(planDirector({ task: "x", confinement: level }));
       expect(plan.confinement).toBe(level);
     }
+  });
+});
+
+describe("planDirector call-level isolated", () => {
+  it("accepts a boolean isolated in task mode", () => {
+    const plan = unwrapPlan(planDirector({ task: "do one thing", isolated: true }));
+    expect(plan.mode).toBe("single");
+    expect(plan.isolated).toBe(true);
+  });
+
+  it("rejects a non-boolean isolated (string forms are repaired upstream by normalizeToolArgs)", () => {
+    const result = planDirector({ task: "do one thing", isolated: "true" });
+    expect("error" in result).toBe(true);
+    expect((result as { error: string }).error).toBe('"isolated" must be a boolean');
+  });
+
+  it("keeps a step-level isolated override alongside the call-level default", () => {
+    const plan = unwrapPlan(
+      planDirector({ tasks: [{ task: "a", isolated: false }, { task: "b" }], isolated: true }),
+    );
+    expect(plan.isolated).toBe(true);
+    expect(plan.steps[0]?.isolated).toBe(false);
+    expect(plan.steps[1]?.isolated).toBeUndefined();
+  });
+});
+
+describe("normalizeToolArgs boolean repair", () => {
+  it("coerces a string call-level isolated to a boolean", () => {
+    const out = normalizeToolArgs({ task: "x", isolated: "true" }) as Record<string, unknown>;
+    expect(out.isolated).toBe(true);
+  });
+
+  it("coerces string step-level booleans without mutating the input", () => {
+    const input = { tasks: [{ task: "a", writes: "true", isolated: "false" }] };
+    const out = normalizeToolArgs(input) as { tasks: Array<Record<string, unknown>> };
+    expect(out.tasks[0]).toEqual({ task: "a", writes: true, isolated: false });
+    expect(input.tasks[0]).toEqual({ task: "a", writes: "true", isolated: "false" });
+  });
+
+  it("leaves boolean args untouched (same reference returned)", () => {
+    const input = { task: "x", isolated: true, model: "p/m" };
+    expect(normalizeToolArgs(input)).toBe(input);
+  });
+});
+
+describe("planDirector resume, context and label", () => {
+  it("T1: accepts resume with resumedStepIndex when the index is in range", () => {
+    const plan = unwrapPlan(
+      planDirector({
+        resume: "/path.jsonl",
+        resumedStepIndex: 1,
+        tasks: [{ task: "a" }, { task: "b" }],
+      }),
+    );
+    expect(plan.resume).toBe("/path.jsonl");
+    expect(plan.resumedStepIndex).toBe(1);
+  });
+
+  it("T1: rejects resumedStepIndex without resume", () => {
+    const error = unwrapError(planDirector({ resumedStepIndex: 1, task: "x" }));
+    expect(error).toBe('"resume" must be a non-empty string');
+  });
+
+  it("T1: rejects resume without resumedStepIndex", () => {
+    const error = unwrapError(planDirector({ resume: "/path.jsonl", task: "x" }));
+    expect(error).toBe('"resumedStepIndex" is required when "resume" is set');
+  });
+
+  it("T1: rejects an empty resume string", () => {
+    const error = unwrapError(planDirector({ resume: "", resumedStepIndex: 0, task: "x" }));
+    expect(error).toBe('"resume" must be a non-empty string');
+  });
+
+  it("T1: rejects resumedStepIndex out of range", () => {
+    const error = unwrapError(
+      planDirector({
+        resume: "/path.jsonl",
+        resumedStepIndex: 5,
+        tasks: [{ task: "x" }, { task: "y" }],
+      }),
+    );
+    expect(error).toContain("out of range");
+    expect(error).toContain('tasks has 2 step(s)');
+  });
+
+  it("T1: rejects a negative resumedStepIndex", () => {
+    const error = unwrapError(
+      planDirector({ resume: "/path.jsonl", resumedStepIndex: -1, tasks: [{ task: "x" }] }),
+    );
+    expect(error).toBe('"resumedStepIndex" must be a non-negative integer');
+  });
+
+  it("T2: accepts call-level context", () => {
+    const plan = unwrapPlan(planDirector({ task: "x", context: "focus on security" }));
+    expect(plan.context).toBe("focus on security");
+  });
+
+  it("T2: rejects an empty string context", () => {
+    const error = unwrapError(planDirector({ task: "x", context: "" }));
+    expect(error).toBe('"context" must be a non-empty string');
+  });
+
+  it("T3: uses call-level label instead of the agent name", () => {
+    const plan = unwrapPlan(planDirector({ task: "x", label: "review" }));
+    expect(plan.label).toBe("review");
+  });
+
+  it("T3: no call-level label leaves plan.label unset; the step label defaults to the agent name", () => {
+    const plan = unwrapPlan(planDirector({ task: "x" }));
+    expect(plan.label).toBeUndefined();
+    expect(plan.steps[0]!.label).toBe("worker");
+  });
+});
+
+describe("isolated precedence into dispatch", () => {
+  function deps() {
+    const created: Array<{ isolated?: boolean }> = [];
+    const runRequests: Array<{ isolated?: boolean; isolatedCwd?: string }> = [];
+    const client = {} as unknown as ChildClient;
+    const d = {
+      cwd: "/project",
+      sessionLimits: { maxTokens: 1_000_000 },
+      resolveAgent: () => agent("worker") as unknown as AgentConfig,
+      skillPointers: () => [] as string[],
+      createClient: async (
+        _a: AgentConfig,
+        _cwd?: string,
+        _parent?: unknown,
+        _ext?: string,
+        _model?: string,
+        _noSkills?: boolean,
+        _confinement?: unknown,
+        isolated?: boolean,
+      ) => {
+        created.push({ isolated });
+        return { client, isolatedCwd: "/tmp/iso" };
+      },
+      runChild: async (request: { isolated?: boolean; isolatedCwd?: string }) => {
+        runRequests.push({ isolated: request.isolated, isolatedCwd: request.isolatedCwd });
+        return {
+          status: "ok",
+          text: "done",
+          tokens: 10,
+          cost: 0,
+          contextPercent: 0,
+          sessionFile: "/s.jsonl",
+          stderr: "",
+          durationMs: 5,
+        };
+      },
+      now: () => 0,
+    } as unknown as DispatchDeps;
+    return { d, created, runRequests };
+  }
+
+  it("task mode: call-level isolated reaches createClient and runChild", async () => {
+    const { d, created, runRequests } = deps();
+    const plan = unwrapPlan(planDirector({ task: "x", isolated: true }));
+    await executePlan(plan, d);
+    expect(created[0]?.isolated).toBe(true);
+    expect(runRequests[0]?.isolated).toBe(true);
+    expect(runRequests[0]?.isolatedCwd).toBe("/tmp/iso");
+  });
+
+  it("tasks mode: step override wins over the call-level default", async () => {
+    const { d, created, runRequests } = deps();
+    const plan = unwrapPlan(
+      planDirector({ tasks: [{ task: "a", isolated: false }, { task: "b" }], isolated: true }),
+    );
+    await executePlan(plan, d);
+    expect(created.map((entry) => entry.isolated)).toEqual([false, true]);
+    expect(runRequests.map((entry) => entry.isolated)).toEqual([false, true]);
+  });
+
+  it("no isolated anywhere: dispatch runs non-isolated", async () => {
+    const { d, created, runRequests } = deps();
+    const plan = unwrapPlan(planDirector({ task: "x" }));
+    await executePlan(plan, d);
+    expect(created[0]?.isolated).toBe(false);
+    expect(runRequests[0]?.isolated).toBe(false);
+    // isolatedCwd is only present for isolated clients; here createClient still
+    // reports one (fake), and runChild must forward it unchanged.
+    expect(runRequests[0]?.isolatedCwd).toBe("/tmp/iso");
   });
 });

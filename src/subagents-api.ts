@@ -173,18 +173,28 @@ export function createSubagentsAPI(runtime: SubagentsRuntime): SubagentsAPI {
         planSkills(skills, agent.skills, callSkills, lastUserPrompt).pointers,
       noSkills: (agent, callSkills) =>
         planSkills(skills, agent.skills, callSkills, lastUserPrompt).disabled,
-      createClient: async (agent, model, noSkills, confinement) => {
+      createClient: async (
+        agent,
+        cwd,
+        parent,
+        extensionPath,
+        modelOverride,
+        noSkills,
+        confinement,
+        isolated,
+      ) => {
         const result = await createClient(
           agent,
-          ctx.cwd,
-          {
+          cwd ?? ctx.cwd,
+          parent ?? {
             ...(parentModel === undefined ? {} : { model: parentModel }),
             ...(ctx.thinkingLevel === undefined ? {} : { thinking: ctx.thinkingLevel }),
           },
-          extensionEntry,
-          model,
+          extensionPath ?? extensionEntry,
+          modelOverride,
           noSkills,
           confinement,
+          isolated,
         );
         steerClients.set(jobId, result.client);
         return result;

@@ -253,14 +253,30 @@ export function buildArgs(
   if (noSkills) args.push("--no-skills");
   if (extensionPath !== undefined) args.push("--extension", extensionPath);
   if (thinking !== undefined) args.push("--thinking", thinking);
+  const excludedTools: string[] = [];
   if (isolated) {
     args.push("--no-tools");
+    // Belt-and-braces: if the host re-enables any tools (e.g. global agent discovery
+    // inside the child session overrides --no-tools), the denylist below still
+    // removes every tool that can cross the isolation boundary:
+    //   write/edit       create or modify files outside the temp directory
+    //   bash             run arbitrary shell commands
+    //   director*        spawn non-isolated grandchildren (privilege escalation)
+    // Without pi-confinement-core there is no path-based sandbox, so dropping these
+    // tools is the only enforceable isolation.
+    excludedTools.push("write", "edit", "bash", "director", "director-result");
   } else if (agent.tools !== undefined) {
     if (agent.tools.length === 0) args.push("--no-tools");
     else args.push("--tools", agent.tools.join(","));
   }
   if (agent.disallowedTools !== undefined && agent.disallowedTools.length > 0) {
-    args.push("--exclude-tools", agent.disallowedTools.join(","));
+    // Merge with the isolation denylist instead of emitting a second
+    // `--exclude-tools` flag: the last occurrence of a repeated CLI flag wins,
+    // so a separate push would silently drop the isolation guarantees.
+    excludedTools.push(...agent.disallowedTools);
+  }
+  if (excludedTools.length > 0) {
+    args.push("--exclude-tools", excludedTools.join(","));
   }
   if (agent.systemPrompt !== "") {
     const flag = agent.promptMode === "append" ? "--append-system-prompt" : "--system-prompt";
@@ -286,8 +302,17 @@ export async function createClient(
   noSkills = false,
   confinementLevel?: ConfinementLevelWithUnavailable,
   isolated = false,
-): Promise<{ client: ChildClient; confinementLevel?: string }> {
-  const handoff = writeRulesFile(agent.permissions ?? [], cwd);
+): Promise<{ client: ChildClient; confinementLevel?: string; isolatedCwd?: string }> {
+  // Isolated run: the child works in a fresh temporary directory instead of the
+  // parent's working directory, so it cannot touch the parent's files. The dir is
+  // created before the client is constructed (the spawn cwd is fixed at that point)
+  // and removed when the client stops. It is returned as `isolatedCwd` so `runChild`
+  // can record it in output-file entries instead of creating a second, unused dir.
+  let isolatedDir: string | undefined;
+  if (isolated) isolatedDir = mkdtempSync(join(tmpdir(), "pi-agent-director-iso-"));
+  const childCwd = isolatedDir ?? cwd;
+
+  const handoff = writeRulesFile(agent.permissions ?? [], childCwd);
   const cliPath = resolveHostCliPath();
   const model = resolveChildModel(agent, parent, modelOverride);
   const thinking = resolveChildThinking(agent, parent);
@@ -300,6 +325,12 @@ export async function createClient(
 
   // Build the CLI arguments, then wrap them under the sandbox policy. The wrap returns
   // the argv/env that RpcClient should use, plus a `describe` naming the isolation level.
+  //
+  // The sandbox policy is resolved from the PARENT cwd, not the isolated temp dir: the
+  // user's `.pi/sandbox.json` (confinement policy) lives in the project, and a fresh
+  // temp dir would resolve to "none" and silently disable a configured sandbox. The
+  // RpcClient below still spawns the child in `childCwd`, so the child runs sandboxed
+  // in its isolation dir.
   const args = buildArgs(agent, extensionPath, thinking, isCheckoutEntry(extensionPath) || isolated, noSkills, isolated);
   const wrapped =
     cliPath === undefined ? undefined : await wrapWithSandboxArgv(cliPath, args, cwd, env, confinementLevel);
@@ -309,7 +340,7 @@ export async function createClient(
   const finalEnv = wrapped?.env ?? env;
 
   const client = new RpcClient({
-    cwd,
+    cwd: childCwd,
     env: finalEnv,
     ...(finalCliPath === undefined ? {} : { cliPath: finalCliPath }),
     ...(model === undefined ? {} : model),
@@ -322,12 +353,22 @@ export async function createClient(
       await stop();
     } finally {
       handoff.cleanup();
+      // Remove the isolation temp dir when the child stops. Idempotent: `runChild`
+      // may also clean up a dir it created itself, but never one created here.
+      if (isolatedDir !== undefined) {
+        try {
+          rmSync(isolatedDir, { recursive: true, force: true });
+        } catch {
+          // A leftover temp dir must not mask the child's stop.
+        }
+      }
     }
   };
 
   return {
     client: client as unknown as ChildClient,
     ...(wrappedLevel === undefined ? {} : { confinementLevel: wrappedLevel }),
+    ...(isolatedDir === undefined ? {} : { isolatedCwd: isolatedDir }),
   };
 }
 
@@ -458,6 +499,10 @@ export interface RunRequest {
   model?: string;
   confinementLevel?: string;
   isolated?: boolean;
+  /** The temp directory an isolated client was spawned in (created by `createClient`).
+   *  When set, `runChild` records it in output-file entries instead of creating its
+   *  own directory; the dir's lifecycle is owned by the client's stop wrapper. */
+  isolatedCwd?: string;
   client: ChildClient;
   skillPointers?: readonly string[];
   onUsage?: (usage: UsageTotals) => void;
@@ -488,6 +533,8 @@ export interface RunOutcome {
   contextPercent: number | undefined;
   sessionFile: string | undefined;
   confinementLevel?: string;
+  /** True when the child ran in an isolated temporary directory (not the parent's cwd). */
+  isolated?: boolean;
   stderr: string;
   budgetReason?: string;
   stopReason?: string;
@@ -516,12 +563,20 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
   let aborted = false;
   let childUsage: UsageTotals | undefined;
 
-  // Isolated run: child works in a temporary directory instead of the parent's cwd,
+  // Isolated run: the child works in a temporary directory instead of the parent's cwd,
   // so it cannot accidentally modify files in the parent session's working directory.
+  // `createClient` creates that directory (the spawn cwd is fixed when the client is
+  // built) and hands it back via `isolatedCwd`; only callers without that handoff
+  // (harness fakes) still create their own dir here and own its cleanup.
   let isolatedDir: string | undefined;
+  let ownsIsolatedDir = false;
   let effectiveCwd = request.cwd;
-  if (request.isolated) {
+  if (request.isolatedCwd !== undefined) {
+    isolatedDir = request.isolatedCwd;
+    effectiveCwd = request.isolatedCwd;
+  } else if (request.isolated) {
     isolatedDir = mkdtempSync(join(tmpdir(), "pi-agent-director-iso-"));
+    ownsIsolatedDir = true;
     effectiveCwd = isolatedDir;
   }
 
@@ -645,8 +700,9 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
     } catch {
       // The child is already gone; a stop failure must not mask the real outcome.
     }
-    // Clean up the isolated temporary directory after the child stops.
-    if (isolatedDir !== undefined) {
+    // Clean up the isolated temporary directory after the child stops — only the dir
+    // this run created; a `createClient`-created dir is removed by the stop wrapper.
+    if (isolatedDir !== undefined && ownsIsolatedDir) {
       try {
         rmSync(isolatedDir, { recursive: true, force: true });
       } catch {
@@ -682,6 +738,7 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
     contextPercent: stats?.contextUsage?.percent ?? undefined,
     sessionFile: stats?.sessionFile,
     confinementLevel: request.confinementLevel,
+    ...(isolatedDir === undefined ? {} : { isolated: true }),
     stderr,
     ...(request.outputFilePath === undefined ? {} : { outputFilePath: request.outputFilePath }),
   };

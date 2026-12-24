@@ -17,11 +17,23 @@ One tool: `director`. Orchestrate isolated Pi subagent sessions from a parent se
 - **Resume** — resume a previous session from a JSONL transcript (`resume` + `resumedStepIndex`)
 - **Call context** — call-scoped context block prepended to the child prompt (`context`)
 - **Call label** — call-level label for a single `task`, used in envelope and widget (`label`)
-- **Worktree isolation** — run children in a temp directory with only built-in tools (`isolated: true`)
+- **Worktree isolation** — run a child in a fresh temp directory with all tools disabled; `write`, `edit`, `bash` and the delegation tools are denied even if re-enabled (`isolated: true`, call- or step-level)
 - **JSONL transcripts** — each background job writes a per-job transcript file for post-hoc debugging
 - **Lifecycle events** — `director:started`, `director:activity`, `director:completed`, `director:failed`, `director:compacted` on `pi.events`
 - **Cross-extension API** — published via `Symbol.for("pi:service:agent-director")` (raw) and versioned envelope at `Symbol.for("pi:service:agent-director:v1")`
 - **Pre-built bundle** — `npm run build` produces `dist/` for faster cold starts
+
+
+
+## /agents command
+
+Run `/agents` in your Pi session to see the full list of available subagents with their tools and descriptions:
+
+```
+/agents
+```
+
+This is useful when you need to pick an agent name for a `director` call but don't want to re-read the tool description or the system-prompt catalog section.
 
 ## How to use
 
@@ -120,13 +132,16 @@ Call the `director` tool from your Pi session. Exactly one of `task`, `tasks`, `
 {
   "task": "Modify files safely",
   "agent": "coder",
-  "writes": true
+  "isolated": true
 }
 ```
-And in `.pi/agents/coder.md` frontmatter:
+`isolated` is a call-level field (applies to every step unless a step overrides it, like `model` and `confinement`) and can also be set per step in `tasks[]`/`chain[]` or in an agent's `.pi/agents/<name>.md` frontmatter:
+
 ```yaml
 isolated: true
 ```
+
+Precedence: `step > call > agent frontmatter`. An isolated child runs in a fresh temporary directory (its session cwd, visible in the digest's `isolated` field) with every tool disabled; `write`, `edit`, `bash`, `director` and `director-result` are additionally denied by `--exclude-tools`, so the child cannot modify files outside the temp dir or spawn non-isolated grandchildren. Without `pi-confinement-core` there is no path-based read sandbox — isolation guarantees *no writes/execution outside the temp dir*, not read access control.
 
 ### With max turns (from settings)
 
@@ -137,6 +152,17 @@ isolated: true
 }
 ```
 Or set `defaultMaxTurns` in `settings.json` / `.pi/settings.json`.
+
+
+
+### Background mode: endTurn and STOP instruction
+
+When `director` runs in background mode (the default), the result carries:
+
+- **`endTurn: true`** in `structuredContent` — a signal to the parent model that it should end its turn and wait for the wake-up digest instead of continuing to work.
+- An explicit **STOP instruction** in the result text: `STOP — do not poll director-result, do not check on the children, do not start new work. End your turn now and wait for the wake-up message with the digest.`
+
+This prevents the parent agent from polling for results or starting duplicate work while children are running.
 
 ## JSONL transcripts
 
@@ -165,6 +191,19 @@ Supported fields:
 | `defaultMaxTurns` | `0` (unlimited) | Max turns per child session |
 | `graceTurns` | `1` | Extra turns after wrap-up before abort |
 | `directorAllowKernel` | `false` | Allow kernel-level confinement for children |
+
+## Budget model
+
+Each `BriefOutcome` carries a `budgetSource` field naming where the effective ceiling came from:
+
+| Value | Meaning |
+|-------|---------|
+| `call` | Call-level `maxTokens`/`maxCostUsd` set the ceiling |
+| `agent` | Agent frontmatter `max_tokens`/`max_cost_usd` set the ceiling |
+| `session` | Session-level `--director-max-tokens` / `--director-max-cost-usd` set the ceiling |
+| `none` | No ceiling; bounded only by context window and caller abort |
+
+`max_cost_usd` is enforced only when the provider reports cost (`cost.totalFromProvider === true`); otherwise the USD ceiling is advisory.
 
 ## Lifecycle events
 
@@ -249,7 +288,7 @@ Install the extension directly from npm:
 pi install npm:pi-agent-director
 ```
 
-Published at `pi-agent-director@1.1.2`. No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
+Published at `pi-agent-director@1.1.3`. No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
 
 Or add it to your Pi settings under extensions.
 

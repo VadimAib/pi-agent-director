@@ -106,6 +106,13 @@ export const directorParameters = Type.Object({
   ),
   timeoutMs: Type.Optional(Type.Number({ description: "Wall-clock checkpoint; the session survives for resume." })),
   confinement: confinementSchema,
+  /** Call-level isolation: applies to every step of the call unless a step overrides it. */
+  isolated: Type.Optional(
+    Type.Boolean({
+      description:
+        "When true, every child of this call runs in an isolated temporary directory with write, execute and delegation tools denied. A step's own isolated value wins; the agent's frontmatter applies when neither is set.",
+    }),
+  ),
 });
 
 export const directorResultParameters = Type.Object({

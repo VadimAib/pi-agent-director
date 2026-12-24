@@ -137,6 +137,21 @@ function emitDirectorEvent(pi: ExtensionAPI, event: string, payload: unknown): v
   }
 }
 
+/**
+ * Run a host call that may touch a stale extension context. A background job can settle
+ * after the session was replaced, reloaded, or shut down — at that point every
+ * `pi.appendEntry` / `pi.appendUsage` throws "stale context". Losing one durable record is
+ * acceptable; an unhandled rejection that crashes the host process is not.
+ */
+function safeHostCall(action: string, fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Stale or disposed host context: drop the record, never crash the host.
+    void action;
+  }
+}
+
 /** Deliver a steer command to a running child process. Returns true when the client
  *  was found and the delivery was initiated. */
 export function deliverSteer(jobId: string, command: SteerCommand): boolean {
@@ -215,7 +230,21 @@ async function runSteerIteration(
   sessionLimits: BudgetScope,
   stepIndex: number,
 ): Promise<RunOutcome> {
-  const { client, confinementLevel } = await deps.createClient(agent, undefined, false, undefined);
+  // A steer re-run must keep the agent's isolation contract: an agent with
+  // `isolated: true` in its frontmatter stays isolated on steer iterations too.
+  // It must also keep the extension-entry contract: from a checkout, children load
+  // the checkout copy (`-ne --extension <path>`), not the installed npm package.
+  const isolated = agent.isolated ?? false;
+  const { client, confinementLevel, isolatedCwd } = await deps.createClient(
+    agent,
+    deps.cwd,
+    undefined,
+    deps.extensionEntry,
+    undefined,
+    false,
+    deps.confinementLevel,
+    isolated,
+  );
   const childCounter = { state: emptyBudget(), reserved: 0 };
   return await deps.runChild({
     agent,
@@ -225,7 +254,9 @@ async function runSteerIteration(
     sessionLimits,
     counter: childCounter,
     ...(confinementLevel === undefined ? {} : { confinementLevel }),
+    ...(isolatedCwd === undefined ? {} : { isolatedCwd }),
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+    ...(isolated ? { isolated } : {}),
     client,
     skillPointers: deps.skillPointers(agent, undefined),
     onUsage: () => {},
@@ -316,16 +347,25 @@ export async function executeDirectorTool(
         planSkills(skills.skills, agent.skills, callSkills, runtime.lastUserPrompt).pointers,
       noSkills: (agent, callSkills) =>
         planSkills(skills.skills, agent.skills, callSkills, runtime.lastUserPrompt).disabled,
-      createClient: async (agent, model, noSkills, confinement, isolated) => {
+      createClient: async (
+        agent,
+        cwd,
+        parent,
+        extensionPath,
+        modelOverride,
+        noSkills,
+        confinement,
+        isolated,
+      ) => {
         const result = await createClient(
           agent,
-          runtime.ctx.cwd,
-          {
+          cwd ?? runtime.ctx.cwd,
+          parent ?? {
             ...(parentModel === undefined ? {} : { model: parentModel }),
             ...(runtime.ctx.thinkingLevel === undefined ? {} : { thinking: runtime.ctx.thinkingLevel }),
           },
-          runtime.extensionEntry,
-          model,
+          extensionPath ?? runtime.extensionEntry,
+          modelOverride,
           noSkills,
           confinement,
           isolated,
@@ -339,6 +379,7 @@ export async function executeDirectorTool(
       runChild,
       onStep,
       onUsage,
+      extensionEntry: runtime.extensionEntry,
       allowKernel: runtime.allowKernel,
       ...(runtime.confirmKernel === undefined
         ? {}
@@ -611,8 +652,10 @@ export async function executeDirectorTool(
         // The fold already happened inside `executePlan`; seed the footer from it.
         setSessionSpent(runtime.sessionCounter.state.tokens);
         renderStepWidget();
-        recordChildUsage(outcome);
-        appendStepEntry(runtime.pi, buildStepEntry(outcome));
+        safeHostCall("recordChildUsage", () => recordChildUsage(outcome));
+        safeHostCall("appendStepEntry", () =>
+          appendStepEntry(runtime.pi, buildStepEntry(outcome)),
+        );
         const index = jobSteps.length - 1;
         emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.activity, {
           jobId,
@@ -646,14 +689,18 @@ export async function executeDirectorTool(
           cleanupOutputFile(jobOutputFile(jobId));
           outputFilePaths.delete(jobId);
           outputFileInitialPrompts.delete(jobId);
-          appendJob(runtime.pi, { jobId, status: "failed", error: result.refused, durationMs: endedAt - startedAt, at: endedAt });
-          emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.failed, {
-            jobId,
-            label: pendingSteps[0]?.label,
-            error: result.refused,
-            durationMs: endedAt - startedAt,
-          });
-          runtime.scheduleReport();
+          safeHostCall("appendJob", () =>
+            appendJob(runtime.pi, { jobId, status: "failed", error: result.refused, durationMs: endedAt - startedAt, at: endedAt }),
+          );
+          safeHostCall("emit failed", () =>
+            emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.failed, {
+              jobId,
+              label: pendingSteps[0]?.label,
+              error: result.refused,
+              durationMs: endedAt - startedAt,
+            }),
+          );
+          safeHostCall("scheduleReport", () => runtime.scheduleReport());
           return;
         }
         const blocks: string[] = [];
@@ -684,28 +731,32 @@ export async function executeDirectorTool(
         steerClients.delete(jobId);
         pendingSteerCommands.delete(jobId);
         deleteActiveJob(jobId);
-        appendJob(runtime.pi, {
-          jobId,
-          status: "completed",
-          label: lastOutcome.label,
-          tokens: lastOutcome.tokens,
-          ...(lastOutcome.cost === undefined ? {} : { cost: lastOutcome.cost }),
-          durationMs: endedAt - startedAt,
-          ...(lastOutcome.sessionFile === undefined ? {} : { sessionFile: lastOutcome.sessionFile }),
-          ...(lastOutcome.confinementLevel === undefined ? {} : { confinementLevel: lastOutcome.confinementLevel }),
-          at: endedAt,
-        });
+        safeHostCall("appendJob", () =>
+          appendJob(runtime.pi, {
+            jobId,
+            status: "completed",
+            label: lastOutcome.label,
+            tokens: lastOutcome.tokens,
+            ...(lastOutcome.cost === undefined ? {} : { cost: lastOutcome.cost }),
+            durationMs: endedAt - startedAt,
+            ...(lastOutcome.sessionFile === undefined ? {} : { sessionFile: lastOutcome.sessionFile }),
+            ...(lastOutcome.confinementLevel === undefined ? {} : { confinementLevel: lastOutcome.confinementLevel }),
+            at: endedAt,
+          }),
+        );
         // The digest reaches the session on its own; the model never has to poll (Q108).
-        runtime.scheduleReport();
-        emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.completed, {
-          jobId,
-          label: lastOutcome.label,
-          status: "completed",
-          tokens: lastOutcome.tokens,
-          cost: lastOutcome.cost,
-          durationMs: endedAt - startedAt,
-          contextPercent: lastOutcome.contextPercent,
-        });
+        safeHostCall("scheduleReport", () => runtime.scheduleReport());
+        safeHostCall("emit completed", () =>
+          emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.completed, {
+            jobId,
+            label: lastOutcome.label,
+            status: "completed",
+            tokens: lastOutcome.tokens,
+            cost: lastOutcome.cost,
+            durationMs: endedAt - startedAt,
+            contextPercent: lastOutcome.contextPercent,
+          }),
+        );
         cleanupOutputFile(jobOutputFile(jobId));
         outputFilePaths.delete(jobId);
         outputFileInitialPrompts.delete(jobId);
@@ -719,17 +770,28 @@ export async function executeDirectorTool(
         cleanupOutputFile(jobOutputFile(jobId));
         outputFilePaths.delete(jobId);
         outputFileInitialPrompts.delete(jobId);
-        appendJob(runtime.pi, { jobId, status: "failed", error: String(error), durationMs: endedAt - startedAt, at: endedAt });
-        emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.failed, {
-          jobId,
-          label: pendingSteps[0]?.label,
-          error: String(error),
-          durationMs: endedAt - startedAt,
-        });
-        runtime.scheduleReport();
+        safeHostCall("appendJob", () =>
+          appendJob(runtime.pi, { jobId, status: "failed", error: String(error), durationMs: endedAt - startedAt, at: endedAt }),
+        );
+        safeHostCall("emit failed", () =>
+          emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.failed, {
+            jobId,
+            label: pendingSteps[0]?.label,
+            error: String(error),
+            durationMs: endedAt - startedAt,
+          }),
+        );
+        safeHostCall("scheduleReport", () => runtime.scheduleReport());
       } finally {
         // Persist the cumulative session spend even when the job failed or was refused.
-        appendBudget(runtime.pi, runtime.sessionCounter.state);
+        // Best-effort only: a stale extension context (session replacement / reload) must
+        // never turn a background job's budget record into an unhandled rejection that
+        // crashes the host process.
+        try {
+          appendBudget(runtime.pi, runtime.sessionCounter.state);
+        } catch {
+          // digest already reached the session; nothing to report here
+        }
       }
     })();
 
@@ -737,11 +799,11 @@ export async function executeDirectorTool(
       content: [
         {
           type: "text",
-          text: `director: job ${jobId} started (background); you will be woken with the digest when it finishes — do not poll director-result. End your turn now; do not narrate progress.`,
+          text: `director: job ${jobId} started (background). STOP — do not poll director-result, do not check on the children, do not start new work. End your turn now and wait for the wake-up message with the digest.`,
         },
       ],
       details: {},
-      structuredContent: { jobId, status: "accepted" },
+      structuredContent: { jobId, status: "accepted", endTurn: true },
     };
   }
 

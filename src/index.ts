@@ -422,6 +422,20 @@ export default function directorExtension(pi: ExtensionAPI): void {
     },
   });
 
+  /** List all available agents with their tools and description. Mirrors brief's `/agents`
+   *  so the parent model can always see what subagents exist without re-reading the
+   *  tool description or the system-prompt catalog section. */
+  pi.registerCommand("agents", {
+    description: "List the agents available to the director tool",
+    handler: async (_args, ctx) => {
+      if (!ctx.hasUI) {
+        ctx.ui.notify("director: /agents needs an interactive UI", "warning");
+        return;
+      }
+      ctx.ui.notify(agentsListing(agents), "info");
+    },
+  });
+
   // One display block per child (Q80). A custom entry renders in the transcript but never
   // enters the LLM context, so the four children of a `tasks[]` call stop looking like one
   // message without paying for the digest twice.

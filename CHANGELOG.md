@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0] — 2026-12-24
+
+### Added
+
+- **`/agents` command**: new command lists all available agents with their tools and descriptions, mirroring `pi-agent-brief`. Parents can discover subagents without re-reading the tool description or system-prompt catalog section.
+- **Background mode endTurn signal**: `structuredContent` now carries `endTurn: true` when a job is accepted in background mode, and the result text includes an explicit STOP instruction (`do not poll director-result, do not check on the children, do not start new work`) so the parent model ends its turn and waits for the wake-up digest.
+
+
 ## [1.1.3] — 2026-12-24
 
 ### Fixed

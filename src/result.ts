@@ -26,6 +26,8 @@ export interface BriefOutcome {
   contextPercent: number | undefined;
   sessionFile: string | undefined;
   confinementLevel?: string;
+  /** True when the child ran in an isolated temporary directory. */
+  isolated?: boolean;
   sessionRemaining?: number;
   budgetReason?: string;
   stopReason?: string;
@@ -44,6 +46,8 @@ export interface BriefStructured {
   contextPercent: number | null;
   sessionFile: string | null;
   confinementLevel: string | null;
+  /** True when the child ran in an isolated temporary directory; null when not isolated. */
+  isolated: boolean | null;
   sessionRemaining: number | null;
   truncated: boolean;
   steps?: BriefStructured[];
@@ -68,6 +72,7 @@ const stepFields = {
   contextPercent: Type.Union([Type.Number(), Type.Null()]),
   sessionFile: Type.Union([Type.String(), Type.Null()]),
   confinementLevel: Type.Union([Type.String(), Type.Null()]),
+  isolated: Type.Union([Type.Boolean(), Type.Null()]),
   sessionRemaining: Type.Union([Type.Number(), Type.Null()]),
   truncated: Type.Boolean(),
   over: Type.Optional(Type.Number()),
@@ -175,6 +180,7 @@ export function formatResult(outcome: BriefOutcome, options: FormatOptions = {})
           : null,
       sessionFile: outcome.sessionFile ?? null,
       confinementLevel: outcome.confinementLevel ?? null,
+      isolated: outcome.isolated ?? null,
       sessionRemaining: outcome.sessionRemaining ?? null,
       truncated: body.truncated,
       over: outcome.maxTokens === UNLIMITED ? 0 : Math.max(0, outcome.tokens - outcome.maxTokens),

@@ -184,7 +184,18 @@ export function startStepTicker(): void {
  */
 export function renderStepWidget(): void {
   const ctx = uiContext;
-  if (ctx === undefined || !ctx.hasUI) return;
+  if (ctx === undefined) return;
+  // A stale context (session replacement / reload / shutdown) throws on every
+  // property access instead of returning a value. Treat it as "no UI": the
+  // widget belongs to the previous session, and a redraw must never throw
+  // into a settling background job — that would crash the host process.
+  let hasUI: boolean;
+  try {
+    hasUI = ctx.hasUI;
+  } catch {
+    return;
+  }
+  if (!hasUI) return;
   const steps = [...activeSteps.values()];
   if (steps.length === 0) {
     try {
