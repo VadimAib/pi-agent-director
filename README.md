@@ -93,6 +93,8 @@ tmpdir()/pi-agent-director-{uid}/{encoded-cwd}/{sessionId}/tasks/{jobId}.output
 
 Phase 5 — `npm publish` — pending explicit human yes (remote write).
 
+Published on GitHub: https://github.com/VadimAib/pi-agent-director (branch `main`, version `0.1.0`).
+
 ## License
 
 MIT.
