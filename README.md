@@ -241,31 +241,41 @@ This produces `dist/` via `tsc`. The `pi.extensions` entry can then point to `./
 
 ## Installation
 
-Install the extension in Pi:
+### For Pi users (install into Pi)
 
-### From GitHub
+Install the extension directly from npm:
+
+```
+pi install npm:pi-agent-director
+```
+
+Published at `pi-agent-director@1.1.2`. No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
+
+Or add it to your Pi settings under extensions.
+
+Other sources:
 
 ```
 pi install https://github.com/VadimAib/pi-agent-director
+pi install ./index.ts          # from a local checkout
 ```
 
-or from a local checkout:
+Verify it installed:
 
 ```
-pi install ./index.ts
+pi list
 ```
 
-### From npm
+### For package developers (work on the source)
 
-Published at `pi-agent-director@1.1.1`. Install with:
+Do **not** run `npm install pi-agent-director` inside the `pi-agent-director` repository — that adds the package as a dependency of itself (self-dependency, which is meaningless).
+
+Instead:
 
 ```
-pi install pi-agent-director
+npm install             # installs dev dependencies only
+pi install ./index.ts   # registers the local extension in Pi
 ```
-
-No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
-
-Or add it to your Pi settings under extensions.
 
 > **Note for developers:** if you are working inside the `pi-agent-director` repository itself, do **not** run `npm install pi-agent-director` — that would add the package as a dependency of itself. Use plain `npm install` to install dev dependencies, and `pi install ./index.ts` to register the extension in Pi.
 

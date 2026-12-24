@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.2] — 2026-12-24
+
+### Fixed
+
+- `README.md`: clarified installation — users should run `pi install npm:pi-agent-director` (with `npm:` prefix), not bare `pi install pi-agent-director`, which is interpreted as a local path. Added a warning for developers not to run `npm install pi-agent-director` inside the package repository (self-dependency).
+
 ## [1.1.1] — 2026-12-24
 
 ### Fixed
