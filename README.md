@@ -246,7 +246,7 @@ Install the extension in Pi:
 ### From GitHub
 
 ```
-pi install https://github.com/pi-extensions/pi-agent-director
+pi install https://github.com/VadimAib/pi-agent-director
 ```
 
 or from a local checkout:
@@ -257,14 +257,17 @@ pi install ./index.ts
 
 ### From npm
 
-Published at `pi-agent-director@1.1.0`. Install with:
+Published at `pi-agent-director@1.1.1`. Install with:
 
 ```
-npm install pi-agent-director
 pi install pi-agent-director
 ```
 
-or add it to your Pi settings under extensions.
+No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
+
+Or add it to your Pi settings under extensions.
+
+> **Note for developers:** if you are working inside the `pi-agent-director` repository itself, do **not** run `npm install pi-agent-director` — that would add the package as a dependency of itself. Use plain `npm install` to install dev dependencies, and `pi install ./index.ts` to register the extension in Pi.
 
 ## License
 
