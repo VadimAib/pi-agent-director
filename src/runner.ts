@@ -10,10 +10,9 @@
  * passthrough. A later row (D7+) adds `pi-confinement-core` wrapping here and only here.
  */
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RpcClient, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writeInitialEntry, appendEntry } from "./output-file.ts";
@@ -186,29 +185,6 @@ export function childEnv(parentEnv: Record<string, string>): Record<string, stri
     if (key.startsWith("PI_")) out[key] = value;
   }
   return out;
-}
-
-export function killTree(pid: number): void {
-  if (process.platform === "win32") {
-    try {
-      spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-    } catch {
-      // Nothing else to try on Windows.
-    }
-    return;
-  }
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // The process is already gone.
-    }
-  }
 }
 
 export async function createClient(

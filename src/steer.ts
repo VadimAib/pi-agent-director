@@ -48,9 +48,6 @@ export type SteerCommand = SteerCommandNewTask | SteerCommandSwitchModel | Steer
 /** The channel name on the shared event bus. */
 export const STEER_CHANNEL = "pi:agent-director:steer";
 
-/** The channel name for steer command acknowledgements (child → parent). */
-export const STEER_ACK_CHANNEL = "pi:agent-director:steer:ack";
-
 /** Publish a steer command on the shared event bus. */
 export function publishSteer(events: EventBus, command: SteerCommand): void {
   events.emit(STEER_CHANNEL, command);
@@ -66,15 +63,7 @@ export function subscribeSteer(events: EventBus, handler: (command: SteerCommand
 
 /** Publish a steer command acknowledgement (child → parent). */
 export function publishSteerAck(events: EventBus, jobId: string, ok: boolean, reason?: string): void {
-  events.emit(STEER_ACK_CHANNEL, { jobId, ok, reason });
-}
-
-/** Subscribe to steer command acknowledgements. Returns an unsubscribe function. */
-export function subscribeSteerAck(events: EventBus, handler: (ack: { jobId: string; ok: boolean; reason?: string }) => void): () => void {
-  return events.on(STEER_ACK_CHANNEL, (data: unknown) => {
-    if (!isSteerAck(data)) return;
-    handler(data);
-  });
+  events.emit(STEER_CHANNEL, { jobId, ok, reason });
 }
 
 function isSteerCommand(value: unknown): value is SteerCommand {
@@ -87,10 +76,4 @@ function isSteerCommand(value: unknown): value is SteerCommand {
   if (type === "switchModel" && typeof record.model !== "string") return false;
   if (type === "criterion" && typeof record.expr !== "string") return false;
   return true;
-}
-
-function isSteerAck(value: unknown): value is { jobId: string; ok: boolean; reason?: string } {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  return typeof record.jobId === "string" && typeof record.ok === "boolean";
 }
