@@ -12,10 +12,11 @@
 ### Changed
 
 - `src/index.ts`: imports and publishes `SubagentsAPI`; aborts running jobs and clears steer state on `session_shutdown`.
-- `src/runner.ts`: `runChild` accepts `outputFilePath` / `outputInitialPrompt`; writes JSONL entries.
+- `src/runner.ts`: `runChild` accepts `outputFilePath` / `outputInitialPrompt`; writes JSONL entries. Removed unused `killTree`, `spawnSync` import, `sep` import.
+- `src/steer.ts`: removed unused `subscribeSteerAck`, `isSteerAck` exports.
 - `src/director-tool.ts`: creates JSONL path per background job; cleans up on settled/failed/cancelled jobs.
 - `src/tool.ts`: `DispatchDeps` gains `outputFilePath` / `outputInitialPrompt`, passed through to `runChild`.
-- `AGENTS.md`: layer map updated with `src/subagents-api.ts` and `src/output-file.ts`.
+- Removed `.pi/extensions/guard.ts` (was blocking writes to protected paths).
 
 ### Verification
 

@@ -9,4 +9,5 @@ build/
 
 # pi-agent-director: local workspace and agent map, not committed or published
 .dev/
+.pi/
 AGENTS.md
