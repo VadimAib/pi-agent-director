@@ -5,7 +5,7 @@
  */
 
 import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { deleteJob, getJob } from "./jobs.ts";
+import { deleteJob, getJob, type DirectorJob } from "./jobs.ts";
 import { clearStepWidget, deleteActiveJob } from "./live.ts";
 import { appendJob } from "./records.ts";
 import type { BriefDetails } from "./result.ts";
@@ -16,6 +16,38 @@ type StructuredContent = NonNullable<AgentToolResult<BriefDetails>["structuredCo
 export interface DirectorResultRuntime {
   pi: ExtensionAPI;
 }
+
+/**
+ * Repeat-poll guard. The first call on a running job already says "do not poll — you
+ * will be woken with the digest"; a second identical check is a busy-wait loop, not a
+ * legitimate check. The guard is per jobId and resets whenever the job leaves `running`:
+ * terminal jobs are deleted from the store on first collection, so the next call
+ * honestly reports "unknown job".
+ */
+interface PollEntry {
+  status: DirectorJob["status"];
+  at: number;
+  count: number;
+}
+const recentPolls = new Map<string, PollEntry>();
+
+/** A "running" poll is remembered this long; after it, one re-check is allowed again. */
+const POLL_REMEMBER_MS = 5 * 60 * 1000;
+
+/** How often the poll-guard map is swept for stale entries. */
+const POLL_CLEANUP_INTERVAL_MS = 60 * 1000;
+
+/** Sweep stale entries so the map cannot grow unboundedly for jobs that never finish
+ *  and are never polled again. Best-effort: errors are swallowed, timer is unref'd. */
+const cleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [jobId, entry] of recentPolls.entries()) {
+    if (now - entry.at > POLL_REMEMBER_MS) {
+      recentPolls.delete(jobId);
+    }
+  }
+}, POLL_CLEANUP_INTERVAL_MS);
+cleanupTimer.unref?.();
 
 export async function executeDirectorResultTool(
   runtime: DirectorResultRuntime,
@@ -33,7 +65,12 @@ export async function executeDirectorResultTool(
   const job = getJob(jobId);
   if (job === undefined) {
     return {
-      content: [{ type: "text", text: `director-result: unknown job "${jobId}"` }],
+      content: [
+        {
+          type: "text",
+          text: `director-result: unknown job "${jobId}" — the digest was already collected, the job was cancelled, or the session restarted. A background job is kept until its result is read once; after that it is removed from the store.`,
+        },
+      ],
       details: {},
       isError: true,
     };
@@ -69,6 +106,33 @@ export async function executeDirectorResultTool(
   }
 
   if (job.status === "running") {
+    const previous = recentPolls.get(jobId);
+    const now = Date.now();
+    if (
+      previous !== undefined &&
+      previous.status === "running" &&
+      now - previous.at < POLL_REMEMBER_MS
+    ) {
+      previous.count += 1;
+      recentPolls.set(jobId, previous);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `director: job ${jobId} is still running; you were already told not to poll — wait for the wake-up message with the digest instead of checking again.`,
+          },
+        ],
+        details: {},
+        isError: true,
+        structuredContent: {
+          jobId,
+          status: "running",
+          repeated: true,
+          pollCount: previous.count,
+        } as unknown as StructuredContent,
+      };
+    }
+    recentPolls.set(jobId, { status: "running", at: now, count: 1 });
     return {
       content: [
         {
@@ -84,6 +148,7 @@ export async function executeDirectorResultTool(
   // Interrupted: the parent restarted mid-run, so nothing will ever finish it (Q72).
   if (job.status === "interrupted") {
     deleteJob(jobId);
+    recentPolls.delete(jobId);
     const where = job.sessionFile === undefined ? "" : `; session=${job.sessionFile}`;
     return {
       content: [
@@ -105,6 +170,7 @@ export async function executeDirectorResultTool(
   // Cancelled: the caller stopped it, so there is no digest to hand back (Q77).
   if (job.status === "cancelled") {
     deleteJob(jobId);
+    recentPolls.delete(jobId);
     return {
       content: [
         {
@@ -120,6 +186,7 @@ export async function executeDirectorResultTool(
 
   // Completed or failed: hand back the result and drop the job from memory.
   deleteJob(jobId);
+  recentPolls.delete(jobId);
 
   if (job.status === "failed") {
     return {

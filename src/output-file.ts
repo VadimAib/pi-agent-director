@@ -80,6 +80,39 @@ export function appendEntry(path: string, entry: unknown): void {
   }
 }
 
+/** Append a final outcome entry to the output file before cleanup.
+ *  This makes the digest recoverable after a session restart (Q72): the job record
+ *  holds only metadata, but the output file retains the final result.
+ */
+export function appendFinalEntry(
+  path: string,
+  entry: {
+    status: "completed" | "failed";
+    tokens?: number;
+    cost?: number;
+    durationMs?: number;
+    error?: string;
+    sessionFile?: string;
+    confinementLevel?: string;
+    result?: unknown;
+  },
+): void {
+  try {
+    appendFileSync(
+      path,
+      JSON.stringify({
+        isSidechain: true,
+        type: "final",
+        ...entry,
+        timestamp: new Date().toISOString(),
+      }) + "\n",
+      "utf-8",
+    );
+  } catch {
+    /* ignore write errors */
+  }
+}
+
 /** Remove the output file and its parent task directory if empty. */
 export function cleanupOutputFile(path: string): void {
   try {

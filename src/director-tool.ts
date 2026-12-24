@@ -15,6 +15,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import {
+  appendFinalEntry,
   createOutputFilePath,
   writeInitialEntry,
   cleanupOutputFile,
@@ -686,6 +687,13 @@ export async function executeDirectorTool(
           steerClients.delete(jobId);
           pendingSteerCommands.delete(jobId);
           deleteActiveJob(jobId);
+          safeHostCall("appendFinalEntry", () =>
+            appendFinalEntry(jobOutputFile(jobId), {
+              status: "failed",
+              error: result.refused,
+              durationMs: endedAt - startedAt,
+            }),
+          );
           cleanupOutputFile(jobOutputFile(jobId));
           outputFilePaths.delete(jobId);
           outputFileInitialPrompts.delete(jobId);
@@ -757,6 +765,17 @@ export async function executeDirectorTool(
             contextPercent: lastOutcome.contextPercent,
           }),
         );
+        safeHostCall("appendFinalEntry", () =>
+          appendFinalEntry(jobOutputFile(jobId), {
+            status: "completed",
+            tokens: lastOutcome.tokens,
+            ...(lastOutcome.cost === undefined ? {} : { cost: lastOutcome.cost }),
+            durationMs: endedAt - startedAt,
+            ...(lastOutcome.sessionFile === undefined ? {} : { sessionFile: lastOutcome.sessionFile }),
+            ...(lastOutcome.confinementLevel === undefined ? {} : { confinementLevel: lastOutcome.confinementLevel }),
+            result: details,
+          }),
+        );
         cleanupOutputFile(jobOutputFile(jobId));
         outputFilePaths.delete(jobId);
         outputFileInitialPrompts.delete(jobId);
@@ -767,6 +786,13 @@ export async function executeDirectorTool(
         steerClients.delete(jobId);
         pendingSteerCommands.delete(jobId);
         deleteActiveJob(jobId);
+        safeHostCall("appendFinalEntry", () =>
+          appendFinalEntry(jobOutputFile(jobId), {
+            status: "failed",
+            error: String(error),
+            durationMs: endedAt - startedAt,
+          }),
+        );
         cleanupOutputFile(jobOutputFile(jobId));
         outputFilePaths.delete(jobId);
         outputFileInitialPrompts.delete(jobId);
