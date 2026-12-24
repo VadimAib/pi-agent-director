@@ -1,0 +1,12 @@
+# dependencies
+node_modules/
+package-lock.json
+
+# build output
+dist/
+build/
+*.tsbuildinfo
+
+# pi-agent-director: local workspace and agent map, not committed or published
+.dev/
+AGENTS.md

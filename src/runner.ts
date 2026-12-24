@@ -1,0 +1,590 @@
+/**
+ * runner.ts — the only module allowed to touch `RpcClient` or a child process.
+ *
+ * Everything here is about one child run: build the CLI arguments, spawn, prompt,
+ * accumulate usage, stop on the budget, and come back with exact numbers. Nothing here
+ * formats output or validates a mode.
+ *
+ * Sandbox wrapping and the permission-rules handoff are deferred to a later decision row;
+ * this session's runner spawns an unsandboxed child and records the confinement level as
+ * passthrough. A later row (D7+) adds `pi-confinement-core` wrapping here and only here.
+ */
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { RpcClient, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { writeInitialEntry, appendEntry } from "./output-file.ts";
+import type { AgentConfig, ThinkingLevel } from "./agents.ts";
+import { emptyBudget, recordUsage, addUsage, type BudgetScope, type BudgetState, type UsageTotals } from "./budget.ts";
+import type { BriefStatus } from "./result.ts";
+
+export const RULES_ENV = "PI_AGENT_DIRECTOR_RULES";
+export const RULES_FILE = "rules.json";
+export const RULES_VERSION = 1;
+
+export function looksLikePiEntry(path: string): boolean {
+  return /(?:^|[\\/])pi-coding-agent[\\/]|pi-launcher\.(?:c|m)?js$/.test(path);
+}
+
+export function resolveHostCliPath(
+  argv1: string | undefined = process.argv[1],
+  resolvePackage: () => string = () => import.meta.resolve("@earendil-works/pi-coding-agent"),
+): string | undefined {
+  try {
+    const entry = fileURLToPath(resolvePackage());
+    const root = dirname(dirname(entry));
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf-8")) as {
+      bin?: string | Record<string, string>;
+    };
+    const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.pi;
+    if (bin !== undefined) return join(root, bin);
+  } catch {
+    // The host is not a sibling dependency: fall through to the running entry.
+  }
+  if (argv1 !== undefined && existsSync(argv1) && looksLikePiEntry(argv1)) return argv1;
+  return undefined;
+}
+
+export const WRAP_UP_MESSAGE =
+  "Budget ceiling reached. Wrap up now: summarise what you have and stop. Do not start new work.";
+
+export interface RulesFile {
+  version: number;
+  cwd: string;
+  rules: any[];
+}
+
+export interface RulesHandoff {
+  path: string;
+  env: Record<string, string>;
+  cleanup: () => void;
+}
+
+export function writeRulesFile(rules: readonly any[], cwd: string): RulesHandoff {
+  const dir = mkdtempSync(join(tmpdir(), "pi-agent-director-"));
+  const path = join(dir, RULES_FILE);
+  const file: RulesFile = { version: RULES_VERSION, cwd, rules: [...rules] };
+  writeFileSync(path, JSON.stringify(file), "utf-8");
+  return {
+    path,
+    env: { [RULES_ENV]: path },
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+/** Read the rules file left behind by the parent for a child process. Returns undefined
+ *  when the env var is not set (parent role). Throws on a corrupt or unreadable file
+ *  — a child must not silently run with no rules. */
+export function readRulesFile(rulesPath: string | undefined): { file: RulesFile } | { error: string } | undefined {
+  if (rulesPath === undefined) return undefined;
+  let content: string;
+  try {
+    content = readFileSync(rulesPath, "utf-8");
+  } catch (error) {
+    return { error: `cannot read rules file ${rulesPath}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  let file: RulesFile;
+  try {
+    file = JSON.parse(content) as RulesFile;
+  } catch (error) {
+    return { error: `rules file is not valid JSON: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (file.version !== RULES_VERSION) {
+    return { error: `rules file version ${file.version} is not supported (expected ${RULES_VERSION})` };
+  }
+  return { file };
+}
+
+export interface ChildClient {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  onEvent(listener: (event: unknown) => void): () => void;
+  getStderr(): string;
+  prompt(message: string): Promise<unknown>;
+  followUp(message: string): Promise<unknown>;
+  abort(): Promise<void>;
+  waitForIdle(timeout?: number): Promise<void>;
+  getSessionStats(): Promise<ChildStats>;
+  getLastAssistantText(): Promise<string | null>;
+  getMessages?(): Promise<unknown[]>;
+  switchSession(path: string): Promise<unknown>;
+}
+
+export interface ChildStats {
+  sessionFile?: string;
+  tokens?: { total?: number };
+  cost?: number;
+  contextUsage?: { percent?: number | null } | null;
+}
+
+/** Extract the parent session's physical model so a child can inherit it (step > call > agent > parent). */
+export function inheritedModel(ctx: { model?: { provider: string; id: string } | undefined }): { provider: string; model: string } | undefined {
+  if (ctx.model === undefined) return undefined;
+  return { provider: ctx.model.provider, model: ctx.model.id };
+}
+
+export function splitModel(model: string): { provider: string; model: string } {
+  const slash = model.indexOf("/");
+  if (slash <= 0) return { provider: "", model };
+  return { provider: model.slice(0, slash), model: model.slice(slash + 1) };
+}
+
+export interface ParentDefaults {
+  model?: { provider: string; model: string };
+  thinking?: ThinkingLevel;
+}
+
+export function resolveChildModel(
+  agent: AgentConfig,
+  parent: ParentDefaults,
+  override?: string,
+): { provider: string; model: string } | undefined {
+  if (override !== undefined) return splitModel(override);
+  if (agent.model !== undefined) return splitModel(agent.model);
+  return parent.model;
+}
+
+export function resolveChildThinking(
+  agent: AgentConfig,
+  parent: ParentDefaults,
+): ThinkingLevel | undefined {
+  return agent.thinking ?? parent.thinking;
+}
+
+export function buildArgs(
+  agent: AgentConfig,
+  extensionPath?: string,
+  thinking: ThinkingLevel | undefined = agent.thinking,
+  noExtensions = false,
+  noSkills = false,
+): string[] {
+  const args: string[] = [];
+  if (agent.extensions === false || noExtensions) args.push("-ne");
+  if (noSkills) args.push("--no-skills");
+  if (extensionPath !== undefined) args.push("--extension", extensionPath);
+  if (thinking !== undefined) args.push("--thinking", thinking);
+  if (agent.tools !== undefined) {
+    if (agent.tools.length === 0) args.push("--no-tools");
+    else args.push("--tools", agent.tools.join(","));
+  }
+  if (agent.disallowedTools !== undefined && agent.disallowedTools.length > 0) {
+    args.push("--exclude-tools", agent.disallowedTools.join(","));
+  }
+  if (agent.systemPrompt !== "") {
+    const flag = agent.promptMode === "append" ? "--append-system-prompt" : "--system-prompt";
+    args.push(flag, agent.systemPrompt);
+  }
+  return args;
+}
+
+export function childEnv(parentEnv: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parentEnv)) {
+    if (key.startsWith("PI_")) out[key] = value;
+  }
+  return out;
+}
+
+export function killTree(pid: number): void {
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } catch {
+      // Nothing else to try on Windows.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // The process is already gone.
+    }
+  }
+}
+
+export async function createClient(
+  agent: AgentConfig,
+  cwd: string,
+  parent: ParentDefaults = {},
+  extensionPath?: string,
+  modelOverride?: string,
+  noSkills = false,
+  confinementLevel?: string,
+): Promise<{ client: ChildClient; confinementLevel?: string }> {
+  const handoff = writeRulesFile(agent.permissions ?? [], cwd);
+  const cliPath = resolveHostCliPath();
+  const model = resolveChildModel(agent, parent, modelOverride);
+  const thinking = resolveChildThinking(agent, parent);
+  const env: Record<string, string> = {
+    ...childEnv(process.env as Record<string, string>),
+    ...handoff.env,
+  };
+  if (agent.temperature !== undefined) env.PI_AGENT_DIRECTOR_TEMPERATURE = String(agent.temperature);
+  if (agent.seed !== undefined) env.PI_AGENT_DIRECTOR_SEED = String(agent.seed);
+
+  const args = buildArgs(agent, extensionPath, thinking, false, noSkills);
+  const finalCliPath = cliPath;
+  const finalArgs = args;
+  const finalEnv = env;
+
+  const client = new RpcClient({
+    cwd,
+    env: finalEnv,
+    ...(finalCliPath === undefined ? {} : { cliPath: finalCliPath }),
+    ...(model === undefined ? {} : model),
+    args: finalArgs,
+  });
+
+  const stop = client.stop.bind(client);
+  client.stop = async () => {
+    try {
+      await stop();
+    } finally {
+      handoff.cleanup();
+    }
+  };
+
+  return {
+    client: client as unknown as ChildClient,
+    ...(confinementLevel === undefined ? {} : { confinementLevel }),
+  };
+}
+
+export function composePrompt(
+  task: string,
+  pointers: readonly string[],
+  context?: string,
+): string {
+  const parts: string[] = [];
+  if (context !== undefined && context.trim() !== "") parts.push(context);
+  if (pointers.length > 0) parts.push(pointers.join("\n"));
+  parts.push(task);
+  return parts.join("\n\n");
+}
+
+export function assistantUsage(event: unknown): UsageTotals | undefined {
+  if (typeof event !== "object" || event === null) return undefined;
+  const record = event as { type?: unknown; message?: unknown };
+  if (record.type !== "message_end") return undefined;
+  const message = record.message;
+  if (typeof message !== "object" || message === null) return undefined;
+  const fields = message as { role?: unknown; usage?: unknown };
+  if (fields.role !== "assistant") return undefined;
+  if (typeof fields.usage !== "object" || fields.usage === null) return undefined;
+  return fields.usage as UsageTotals;
+}
+
+export function lastAssistantMessage(
+  messages: readonly unknown[] | undefined,
+): { stopReason?: unknown; errorMessage?: unknown; content?: unknown } | undefined {
+  if (messages === undefined) return undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (typeof message !== "object" || message === null) continue;
+    const record = message as {
+      role?: unknown;
+      stopReason?: unknown;
+      errorMessage?: unknown;
+      content?: unknown;
+    };
+    if (record.role !== "assistant") continue;
+    return record;
+  }
+  return undefined;
+}
+
+export function assistantHasText(
+  message: { content?: unknown } | undefined,
+): boolean | undefined {
+  if (message === undefined) return undefined;
+  const content = message.content;
+  if (!Array.isArray(content)) return undefined;
+  for (const block of content) {
+    if (typeof block !== "object" || block === null) continue;
+    const record = block as { type?: unknown; text?: unknown };
+    if (record.type === "text" && typeof record.text === "string" && record.text.trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function noResultBody(text: string): string {
+  const head = "the child stopped without writing a result: its last message carried no text";
+  return text.trim() === "" ? head : `${head}; the text below is from an earlier turn\n\n${text}`;
+}
+
+export function compactionUsage(event: unknown): UsageTotals | undefined {
+  if (typeof event !== "object" || event === null) return undefined;
+  const record = event as { type?: unknown; result?: unknown; aborted?: unknown };
+  if (record.type !== "compaction_end" || record.aborted === true) return undefined;
+  const result = record.result;
+  if (typeof result !== "object" || result === null) return undefined;
+  const usage = (result as { usage?: unknown }).usage;
+  if (typeof usage !== "object" || usage === null) return undefined;
+  return usage as UsageTotals;
+}
+
+export const IDLE_WAIT_MAX_MS = 2_147_483_647;
+
+export type WaitOutcome = "settled" | "timeout" | "cancelled";
+
+async function waitForSettle(
+  promise: Promise<unknown>,
+  ms: number | undefined,
+  signal: AbortSignal | undefined,
+): Promise<WaitOutcome> {
+  if (signal?.aborted === true) return "cancelled";
+
+  const racers: Array<Promise<WaitOutcome>> = [promise.then(() => "settled" as const)];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (ms !== undefined) {
+    racers.push(
+      new Promise<WaitOutcome>((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), ms);
+      }),
+    );
+  }
+  let onAbort: (() => void) | undefined;
+  if (signal !== undefined) {
+    racers.push(
+      new Promise<WaitOutcome>((resolve) => {
+        onAbort = () => resolve("cancelled");
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    );
+  }
+
+  try {
+    return await Promise.race(racers);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+export interface RunRequest {
+  agent: AgentConfig;
+  task: string;
+  cwd: string;
+  callLimits: BudgetScope;
+  sessionLimits: BudgetScope;
+  counter: SessionCounter;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  resume?: string;
+  context?: string;
+  model?: string;
+  confinementLevel?: string;
+  client: ChildClient;
+  skillPointers?: readonly string[];
+  onUsage?: (usage: UsageTotals) => void;
+  /** Called once the child client is created, so the parent can capture it for
+   *  cross-process steer delivery (cancel via abort, newTask via followUp). */
+  clientReady?: (client: ChildClient) => void;
+  /** Path to a JSONL output file. When set, runChild writes the initial prompt
+   *  and appends a JSONL entry for every usage-bearing event. */
+  outputFilePath?: string;
+  /** The initial user prompt text, written as the first JSONL entry. */
+  outputInitialPrompt?: string;
+}
+
+export interface SessionCounter {
+  state: BudgetState;
+  reserved?: number;
+}
+
+export interface RunOutcome {
+  status: BriefStatus;
+  text: string;
+  durationMs?: number;
+  tokens: number;
+  cost: number | undefined;
+  contextPercent: number | undefined;
+  sessionFile: string | undefined;
+  confinementLevel?: string;
+  stderr: string;
+  budgetReason?: string;
+  stopReason?: string;
+  usage?: UsageTotals;
+  /** Path to the JSONL output file, when one was configured. */
+  outputFilePath?: string;
+}
+
+const SEVERITY = { ok: 0, "wrap-up": 1, abort: 2 } as const;
+
+function worse(
+  a: "ok" | "wrap-up" | "abort",
+  b: "ok" | "wrap-up" | "abort",
+): "ok" | "wrap-up" | "abort" {
+  return SEVERITY[a] >= SEVERITY[b] ? a : b;
+}
+
+export async function runChild(request: RunRequest): Promise<RunOutcome> {
+  const { client, callLimits, sessionLimits, counter } = request;
+  request.clientReady?.(client);
+  const startedAt = Date.now();
+  let call = emptyBudget();
+  let budgetVerdict = "ok";
+  let budgetReason: string | undefined;
+  let wrappedUp = false;
+  let aborted = false;
+  let childUsage: UsageTotals | undefined;
+
+  // Output file: write the initial user prompt entry when a path is configured.
+  if (request.outputFilePath !== undefined && request.outputInitialPrompt !== undefined) {
+    writeInitialEntry(
+      request.outputFilePath,
+      request.outputFilePath,
+      request.outputInitialPrompt,
+      request.cwd,
+    );
+  }
+
+  const unsubscribe = client.onEvent((event) => {
+    const usage = assistantUsage(event) ?? compactionUsage(event);
+    if (usage === undefined) return;
+    childUsage = addUsage(childUsage, usage);
+    request.onUsage?.(usage);
+
+    // Output file: append a JSONL entry for every usage-bearing event.
+    if (request.outputFilePath !== undefined) {
+      const record = event as { type?: string };
+      appendEntry(request.outputFilePath, {
+        isSidechain: true,
+        type: record.type === "compaction_end" ? "toolResult" : "assistant",
+        message: event,
+        timestamp: new Date().toISOString(),
+        cwd: request.cwd,
+      });
+    }
+
+    const callResult = recordUsage(call, usage, callLimits);
+    call = callResult.state;
+    const sessionResult = recordUsage(counter.state, usage, sessionLimits);
+    counter.state = sessionResult.state;
+
+    const verdict = worse(callResult.verdict, sessionResult.verdict);
+    if (verdict === "ok") return;
+    budgetVerdict = verdict;
+    budgetReason = callResult.verdict === verdict ? callResult.reason : sessionResult.reason;
+
+    if (verdict === "wrap-up" && !wrappedUp) {
+      wrappedUp = true;
+      void client.followUp(WRAP_UP_MESSAGE);
+    }
+    if (verdict === "abort" && !aborted) {
+      aborted = true;
+      void client.abort();
+    }
+  });
+
+  let timedOut = false;
+  let cancelled = false;
+  let text = "";
+  let stats: ChildStats | undefined;
+  let stderr = "";
+  let failure: string | undefined;
+  let modelError: string | undefined;
+  let lastHadNoText = false;
+
+  try {
+    if (request.signal?.aborted === true) {
+      cancelled = true;
+    } else {
+      await client.start();
+      if (request.resume !== undefined) await client.switchSession(request.resume);
+      await client.prompt(composePrompt(request.task, request.skillPointers ?? [], request.context));
+      const settled = await waitForSettle(
+        client.waitForIdle(IDLE_WAIT_MAX_MS),
+        request.timeoutMs,
+        request.signal,
+      );
+      if (settled === "timeout") {
+        timedOut = true;
+        await client.abort();
+      } else if (settled === "cancelled") {
+        cancelled = true;
+        await client.abort();
+      }
+    }
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
+  } finally {
+    stderr = client.getStderr();
+    unsubscribe();
+    try {
+      stats = await client.getSessionStats();
+    } catch {
+      // The child never started, or is already gone.
+    }
+    try {
+      text = (await client.getLastAssistantText()) ?? "";
+    } catch {
+      // Same.
+    }
+    try {
+      const messages = await client.getMessages?.();
+      const last = lastAssistantMessage(messages);
+      if (last?.stopReason === "error") {
+        modelError =
+          typeof last.errorMessage === "string" && last.errorMessage !== ""
+            ? last.errorMessage
+            : "the model returned an error";
+      } else {
+        lastHadNoText = assistantHasText(last) === false;
+      }
+    } catch {
+      // The client does not expose messages, or is already gone.
+    }
+    try {
+      await client.stop();
+    } catch {
+      // The child is already gone; a stop failure must not mask the real outcome.
+    }
+  }
+
+  const noResult =
+    lastHadNoText && !cancelled && !timedOut && budgetVerdict !== "abort"
+      ? noResultBody(text)
+      : undefined;
+
+  const status: BriefStatus = failure !== undefined
+    ? "error"
+    : cancelled
+      ? "aborted"
+      : timedOut
+        ? "timeout"
+        : budgetVerdict === "abort"
+          ? "aborted"
+          : modelError !== undefined || noResult !== undefined
+            ? "error"
+            : "ok";
+
+  const body = failure ?? modelError ?? noResult ?? text;
+  const outcome: RunOutcome = {
+    status,
+    text: cancelled && body === "" ? "stopped by the caller before the agent finished" : body,
+    durationMs: Date.now() - startedAt,
+    tokens: call.tokens,
+    cost: call.cost,
+    contextPercent: stats?.contextUsage?.percent ?? undefined,
+    sessionFile: stats?.sessionFile,
+    confinementLevel: request.confinementLevel,
+    stderr,
+    ...(request.outputFilePath === undefined ? {} : { outputFilePath: request.outputFilePath }),
+  };
+  if (budgetReason !== undefined) outcome.budgetReason = budgetReason;
+  if (cancelled) outcome.stopReason = "stopped by the caller";
+  if (childUsage !== undefined) outcome.usage = childUsage;
+  return outcome;
+}
