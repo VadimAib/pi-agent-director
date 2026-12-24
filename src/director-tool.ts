@@ -352,6 +352,7 @@ export async function executeDirectorTool(
       now: () => Date.now(),
       ...(jobId === undefined ? {} : { outputFilePath: jobOutputFile(jobId) }),
       ...(jobId === undefined ? {} : { outputInitialPrompt: jobInitialPrompt(jobId) }),
+      ...(jobId === undefined ? {} : { onCompaction: (usage) => emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.compacted, { jobId, tokens: usage.totalTokens }) }),
     };
   }
 

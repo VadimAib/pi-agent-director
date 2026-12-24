@@ -24,6 +24,7 @@ import {
   usageTokens,
   type BudgetScope,
   type BudgetState,
+  type UsageTotals,
 } from "./budget.ts";
 import type { BriefOutcome } from "./result.ts";
 import type {
@@ -437,6 +438,8 @@ export interface DispatchDeps {
   outputFilePath?: string;
   /** The initial user prompt text, written as the first JSONL entry. */
   outputInitialPrompt?: string;
+  /** Called when a `compaction_end` event is received from the child. */
+  onCompaction?(usage: UsageTotals): void;
 }
 
 export function toOutcome(

@@ -143,7 +143,12 @@ export default function directorExtension(pi: ExtensionAPI): void {
     // context window, and by the caller's abort.
     const maxTokens = numericFlag(pi, MAX_TOKENS_FLAG) ?? UNLIMITED;
     const maxCostUsd = numericFlag(pi, MAX_COST_FLAG);
-    return maxCostUsd === undefined ? { maxTokens } : { maxTokens, maxCostUsd };
+    return {
+      maxTokens,
+      ...(maxCostUsd === undefined ? {} : { maxCostUsd }),
+      ...(sessionSettings.defaultMaxTurns > 0 ? { maxTurns: sessionSettings.defaultMaxTurns } : {}),
+      ...(sessionSettings.graceTurns > 0 ? { graceTurns: sessionSettings.graceTurns } : {}),
+    };
   };
   setSessionLimits(sessionLimits());
 

@@ -306,3 +306,54 @@ describe("serializeBudget / parseBudgetState", () => {
     });
   });
 });
+
+describe("turn-based budget (defaultMaxTurns / graceTurns)", () => {
+  it("aborts when turns exceed maxTurns", () => {
+    const limits: BudgetScope = { maxTokens: UNLIMITED, maxTurns: 3 };
+    const result = run(
+      [usage(10, 10), usage(10, 10), usage(10, 10), usage(10, 10)],
+      limits,
+    );
+    expect(result.verdict).toBe("abort");
+    expect(result.reason).toContain("turns 4 > maxTurns 3");
+  });
+
+  it("wraps up when turns + grace exceed maxTurns", () => {
+    const limits: BudgetScope = { maxTokens: UNLIMITED, maxTurns: 5, graceTurns: 1 };
+    const result = run([usage(10, 10), usage(10, 10), usage(10, 10), usage(10, 10)], limits);
+    // turn 4 + 1 grace = 5 >= maxTurns 5, but not over yet (4 < 5)
+    expect(result.verdict).toBe("wrap-up");
+    expect(result.reason).toContain("turns 4 + 1 grace >= maxTurns 5");
+  });
+
+  it("wraps up when at exactly maxTurns (next turn would exceed)", () => {
+    const limits: BudgetScope = { maxTokens: UNLIMITED, maxTurns: 3 };
+    const result = run([usage(10, 10), usage(10, 10), usage(10, 10)], limits);
+    expect(result.verdict).toBe("wrap-up");
+    expect(result.state.turns).toBe(3);
+  });
+
+  it("unlimited when maxTurns is undefined", () => {
+    const limits: BudgetScope = { maxTokens: 1000 };
+    const result = run(
+      [usage(10, 10), usage(10, 10), usage(10, 10), usage(10, 10)],
+      limits,
+    );
+    expect(result.verdict).toBe("ok");
+  });
+
+  it("refuses to start when already over turn ceiling", () => {
+    const state = emptyBudget();
+    state.turns = 10;
+    const verdict = checkSessionBudget(state, { maxTokens: UNLIMITED, maxTurns: 5, graceTurns: 1 });
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reason).toContain("turns 10 + 1 grace >= maxTurns 5");
+  });
+
+  it("defaults grace to 1 when not specified", () => {
+    const limits: BudgetScope = { maxTokens: UNLIMITED, maxTurns: 3 };
+    // turn 2 + default grace 1 = 3 >= maxTurns 3
+    const result = run([usage(10, 10), usage(10, 10)], limits);
+    expect(result.verdict).toBe("wrap-up");
+  });
+});

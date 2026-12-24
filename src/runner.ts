@@ -469,6 +469,9 @@ export interface RunRequest {
   outputFilePath?: string;
   /** The initial user prompt text, written as the first JSONL entry. */
   outputInitialPrompt?: string;
+  /** Called when a `compaction_end` event is received from the child, with the
+   *  recovered usage totals. */
+  onCompaction?: (usage: UsageTotals) => void;
 }
 
 export interface SessionCounter {
@@ -537,6 +540,15 @@ export async function runChild(request: RunRequest): Promise<RunOutcome> {
     if (usage === undefined) return;
     childUsage = addUsage(childUsage, usage);
     request.onUsage?.(usage);
+
+    // Compaction: notify the parent so it can emit a lifecycle event.
+    if (
+      typeof event === "object" &&
+      event !== null &&
+      (event as { type?: string }).type === "compaction_end"
+    ) {
+      request.onCompaction?.(usage);
+    }
 
     // Output file: append a JSONL entry for every usage-bearing event.
     if (request.outputFilePath !== undefined) {

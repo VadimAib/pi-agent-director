@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.2.1] — 2026-12-24
+
+### Added
+
+- **Persistent settings** (`src/settings.ts`): `maxConcurrent`, `defaultMaxTurns`, `graceTurns`, `directorAllowKernel` stored in personal `settings.json` + project `.pi/settings.json`; project overrides personal; corrupt files fall back to defaults. Integrated into `src/index.ts` session limits.
+- **Turn-based budget** (`src/budget.ts`): `maxTurns` and `graceTurns` fields in `BudgetScope`; turn ceiling checked alongside token/cost ceiling in `recordUsage` and `checkSessionBudget`.
+- **Resume support** (`src/schema.ts`, `src/tool.ts`): `resume` and `resumedStepIndex` parameters with validation — mutually dependent, index must be non-negative and in range.
+- **Call context** (`src/schema.ts`, `src/tool.ts`, `src/runner.ts`): `context` parameter prepended to child prompt via `composePrompt`.
+- **Call-level label** (`src/schema.ts`, `src/tool.ts`): `label` for single `task` mode, used in envelope and widget.
+- **Worktree isolation** (`src/agents.ts`, `src/schema.ts`, `src/tool.ts`, `src/runner.ts`): `isolated` field in agent frontmatter and step schema; isolated children run in a temp directory with `--no-tools` and `-ne`.
+- **Lifecycle events** (`src/director-tool.ts`): `director:started`, `director:activity`, `director:completed`, `director:failed`, `director:compacted` emitted on `pi.events`.
+- **Versioned cross-extension API** (`src/subagents-api.ts`): `API_VERSION = 1`, `SubagentsAPIEnvelope`, `publishSubagentsAPIVersioned` / `getSubagentsAPIVersioned` at `Symbol.for("pi:service:agent-director:v1")`; raw key kept for backward compatibility.
+- **Child-side steer** (`src/index.ts`): child acts on `newTask` (`pi.sendUserMessage` followUp), `switchModel` (`pi.setModel`), `cancel` (`ctx.abort`), `criterion` (stored with job).
+- **Build script** (`package.json`, `tsconfig.build.json`): `npm run build` produces `dist/` for pre-bundled cold starts.
+- **Specialized agents**: `.pi/agents/reviewer.md`, `explorer.md`, `coder.md`, `tester.md`, `security-auditor.md` with full frontmatter.
+- **Skills**: `.pi/skills/code-review/`, `test-writing/`, `security-scan/`.
+- **Consistency tests** (`tests/consistency.test.ts`): all catalog agents/skills validate through `planDirector` (4 tests).
+- **Compaction tests** (`tests/compaction.test.ts`): compaction doesn't reset session counter; ceiling applies after compaction (6 tests).
+
+### Changed
+
+- `src/agents.ts`: `isolated` moved from `REJECTED_FIELDS` to `KNOWN_FIELDS`; added to `AgentConfig`.
+- `src/live.ts`: event-driven step ticker — `startStepTicker()` only starts when a step is running.
+- `.pi/agents/worker.md`: full frontmatter with tools, skills, thinking, confinement, permissions.
+
+### Verification
+
+- `npm run typecheck` — passes
+- `npm test` — 147 tests across 10 files, all green
+- `npm run test:harness` — 7 scenarios, exit 0
+- Real-Pi integration: `task` mode → `ALL_OK`, `tasks[]` mode → `PARALLEL_A` + `PARALLEL_B`
+
 ## [0.2.0] — 2026-12-24
 
 ### Added

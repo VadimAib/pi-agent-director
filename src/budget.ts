@@ -42,6 +42,8 @@ export type CostBasis = "billed" | "estimated" | "unavailable";
 export interface BudgetScope {
   maxTokens: number;
   maxCostUsd?: number;
+  maxTurns?: number;        // from settings.defaultMaxTurns; undefined = unlimited
+  graceTurns?: number;      // from settings.graceTurns; extra turns after wrap-up before abort
 }
 
 export const DEFAULT_CALL_MAX_TOKENS = Number.POSITIVE_INFINITY;
@@ -50,6 +52,8 @@ export const DEFAULT_SESSION_MAX_TOKENS = Number.POSITIVE_INFINITY;
 export const UNLIMITED = Number.POSITIVE_INFINITY;
 
 export const CHILD_FIXED_COST_TOKENS = 2_500;
+
+export const DEFAULT_GRACE_TURNS = 1;
 
 export const MAX_TOKENS_FLAG = "director-max-tokens";
 export const MAX_COST_FLAG = "director-max-cost-usd";
@@ -203,7 +207,27 @@ export function recordUsage(
   const overSinceTurn = over ? (state.overSinceTurn ?? turns) : undefined;
   const next: BudgetState = { tokens, cost, costBasis, turns, overSinceTurn };
 
-  if (limits.maxTokens === UNLIMITED && limits.maxCostUsd === undefined) {
+  // Turn-based ceiling (from settings.defaultMaxTurns). When maxTurns is set, the
+  // session cannot exceed it regardless of token/cost headroom.
+  const grace = limits.graceTurns ?? DEFAULT_GRACE_TURNS;
+  if (limits.maxTurns !== undefined) {
+    if (turns > limits.maxTurns) {
+      return {
+        state: next,
+        verdict: "abort",
+        reason: `turns ${turns} > maxTurns ${limits.maxTurns}; hard abort at the turn ceiling`,
+      };
+    }
+    if (turns + grace >= limits.maxTurns && !over) {
+      return {
+        state: next,
+        verdict: "wrap-up",
+        reason: `turns ${turns} + ${grace} grace >= maxTurns ${limits.maxTurns}; wrapping up at the next turn boundary`,
+      };
+    }
+  }
+
+  if (limits.maxTokens === UNLIMITED && limits.maxCostUsd === undefined && limits.maxTurns === undefined) {
     return { state: next, verdict: "ok" };
   }
 
@@ -238,7 +262,11 @@ export function checkSessionBudget(
   const overTokens = committed > limits.maxTokens;
   const overCost =
     limits.maxCostUsd !== undefined && state.cost !== undefined && state.cost > limits.maxCostUsd;
-  if (!overTokens && !overCost) return { allowed: true };
+  const grace = limits.graceTurns ?? DEFAULT_GRACE_TURNS;
+  const overTurns =
+    limits.maxTurns !== undefined && state.turns + grace > limits.maxTurns;
+
+  if (!overTokens && !overCost && !overTurns) return { allowed: true };
 
   const parts: string[] = [];
   if (overTokens) {
@@ -250,6 +278,9 @@ export function checkSessionBudget(
   }
   if (overCost) {
     parts.push(`${formatCost(state.cost)} > ${formatCost(limits.maxCostUsd)} (${MAX_COST_FLAG})`);
+  }
+  if (overTurns) {
+    parts.push(`turns ${state.turns} + ${grace} grace >= maxTurns ${limits.maxTurns}`);
   }
   return { allowed: false, reason: `session budget exhausted: ${parts.join(", ")}; refusing to start` };
 }
