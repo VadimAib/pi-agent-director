@@ -257,7 +257,7 @@ pi install ./index.ts
 
 ### From npm
 
-Coming soon. The package is not yet published to npm. When released, install with:
+Published at `pi-agent-director@1.1.0`. Install with:
 
 ```
 npm install pi-agent-director
