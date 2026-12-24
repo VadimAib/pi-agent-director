@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] — 2026-12-24
+
+### Fixed
+
+- `package.json`: removed self-dependency `pi-agent-director` from its own `dependencies`. A package cannot depend on itself; the entry was ignored by npm but cluttered the manifest and could confuse dependency-analysis tools.
+
 ## [1.1.0] — 2026-12-24
 
 ### Added
