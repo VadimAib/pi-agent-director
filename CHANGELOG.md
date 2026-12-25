@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.1]
+
+### Fixed
+
+- `src/runner.ts`: child model priority changed from `step > call > agent > parent` to `step > call > parent > agent`. A child now inherits the parent session's model unless an explicit override is set; the agent's frontmatter `model` (e.g. `kilofree/nvidia/nemotron-3.5-super-vl:free` in `.pi/agents/*.md`) is only a fallback when the parent session has no model. This prevents the agent frontmatter model from silently overriding the parent's model.
+
 ## [1.4.0]
 
 ### Fixed
