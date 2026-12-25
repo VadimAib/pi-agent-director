@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.3.0] — Unreleased
+
+### Fixed
+
+- `src/agents.ts`: `PACKAGE_AGENTS_DIR` resolved to `src/agents/` instead of package root; shipped agent frontmatter files in `src/agents/` are now discovered as package agents.
+- `src/index.ts`: `director` tool `promptGuidelines` expanded — explicit criteria for when to use `director` (parallel/sequential sub-tasks, steer/cancel/criterion, background jobs, mixed agents/skills) and when *not* to use it (single simple task one agent can complete directly).
+
+### Added
+
+- Six package agents shipped in `src/agents/`: `coder`, `explorer`, `reviewer`, `security-auditor`, `tester`, `worker` — available by default regardless of which agents the `pi` host has registered globally.
+- `tests/agents.test.ts`: `loadShippedAgents` now asserts all six package agents with `source: "package"` and non-empty system prompts.
+
+### Changed
+
+- `.dev/STATE.md`: agent count gap closed — 6 agents shipped, meets the `>=5` target.
+
 ## [1.2.0] — 2026-12-24
 
 ### Added

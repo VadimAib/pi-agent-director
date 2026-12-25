@@ -318,6 +318,26 @@ pi install ./index.ts   # registers the local extension in Pi
 
 > **Note for developers:** if you are working inside the `pi-agent-director` repository itself, do **not** run `npm install pi-agent-director` — that would add the package as a dependency of itself. Use plain `npm install` to install dev dependencies, and `pi install ./index.ts` to register the extension in Pi.
 
+## Working with subagents
+
+`director` orchestrates isolated subagent sessions, but it does not enforce a division
+of labor between parent and child. Keep these rules from production sessions:
+
+- **Search with subagents, write with the parent.** Subagents gather excerpts with URLs;
+  the parent agent performs `write`/`edit` into `sources/NN-slug.md`. Do not trust a
+  subagent's claim that it wrote a file — verify the file exists before relying on it.
+- **Name the tool correctly**: the result-collection tool is `director-result` (with a
+  hyphen), not `director_result`. A background job is kept until its digest is read once;
+  after that it is removed from the store. Do not poll — you are woken with the digest.
+- **Pick agents with `/agents`**: run `/agents` before choosing an agent name.
+  `scout`/`searcher` are not guaranteed to exist in every checkout.
+- **Own the source numbering**: `sources/NN-slug.md` numbering is the single source of
+  truth. The parent agent checks for collisions before writing; reused numbers must be
+  renumbered to unique zero-padded `NN`.
+- **Skip orchestration for small jobs**: for small amounts of information, gather
+  directly in the parent session instead of launching `director`. Subagents are best for
+  clarifying excerpts with URLs that the parent then moves into `sources/`.
+
 ## License
 
 MIT.

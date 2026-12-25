@@ -230,3 +230,45 @@ describe("runChild isolation plumbing", () => {
     }
   });
 });
+
+// -------------------------------------------------------------------- empty child result
+
+describe("runChild empty result", () => {
+  /** Client whose last assistant message carries no text and no error. */
+  function emptyClient(): ChildClient {
+    const listeners: Array<(event: unknown) => void> = [];
+    return {
+      async start() {},
+      async stop() {},
+      onEvent(listener: (event: unknown) => void) {
+        listeners.push(listener);
+        return () => {};
+      },
+      getStderr: () => "",
+      async prompt() {
+        // No message_end event: the child produced nothing.
+      },
+      async followUp() {},
+      async abort() {},
+      async waitForIdle() {},
+      async getSessionStats() {
+        return { sessionFile: "/sessions/child.jsonl", tokens: { total: 0 } };
+      },
+      async getLastAssistantText() {
+        return "";
+      },
+      async switchSession() {},
+      async getMessages() {
+        return [{ role: "assistant", content: [] }];
+      },
+    };
+  }
+
+  it("reports status error with the standard no-result body", async () => {
+    const outcome = await runChild(
+      runChildRequest({ client: emptyClient() }),
+    );
+    expect(outcome.status).toBe("error");
+    expect(outcome.text).toContain("the child stopped without writing a result");
+  });
+});

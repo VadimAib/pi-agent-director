@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { parsePermissionRules, type PermissionRule } from "./permissions.ts";
 
-const PACKAGE_AGENTS_DIR = join(fileURLToPath(new URL("..", import.meta.url)), "agents");
+const PACKAGE_AGENTS_DIR = join(fileURLToPath(new URL("./", import.meta.url)), "agents");
 
 export type { PermissionEffect, PermissionRule } from "./permissions.ts";
 
