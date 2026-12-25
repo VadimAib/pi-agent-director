@@ -229,8 +229,9 @@ export function resolveChildModel(
   override?: string,
 ): { provider: string; model: string } | undefined {
   if (override !== undefined) return splitModel(override);
+  if (parent.model !== undefined) return parent.model;
   if (agent.model !== undefined) return splitModel(agent.model);
-  return parent.model;
+  return undefined;
 }
 
 export function resolveChildThinking(
