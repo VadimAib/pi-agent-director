@@ -442,12 +442,16 @@ export interface DispatchDeps {
     noSkills?: boolean,
     confinement?: ConfinementLevelWithUnavailable,
     isolated?: boolean,
+    jobId?: string,
   ): Promise<{ client: ChildClient; confinementLevel?: string; isolatedCwd?: string }>;
   runChild(request: RunRequest): Promise<RunOutcome>;
   confinementLevel?: ConfinementLevelWithUnavailable;
   allowKernel?: boolean;
   confirmKernel?: (step: DirectorStep) => Promise<boolean>;
   signal?: AbortSignal;
+  /** The job id for this dispatch; handed to `createClient` so the child's rules file
+   *  names it and the child's steer acknowledgements carry it. */
+  jobId?: string;
   /** Path to the extension entry point. When the extension runs from a checkout
    *  (`pi -ne -e ./index.ts`), children must be spawned with `-ne --extension <path>`
    *  so they load the checkout copy instead of the installed npm package. */
@@ -596,7 +600,9 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
     const effectiveCallLimits: BudgetScope = { ...callLimits, maxTokens: effectiveMaxTokens };
 
     const effectiveConfinement: ConfinementLevelWithUnavailable | undefined =
-      step.confinement ?? plan.confinement ?? agent.confinement ?? deps.confinementLevel;
+      deps.confinementLevel === "unavailable"
+        ? "unavailable"
+        : step.confinement ?? plan.confinement ?? agent.confinement ?? deps.confinementLevel;
 
     if (effectiveConfinement === "kernel") {
       if (deps.allowKernel === true) {
@@ -647,6 +653,7 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         noSkills,
         effectiveConfinement,
         effectiveIsolated,
+        deps.jobId,
       );
       let stepLiveTokens = 0;
       return await deps.runChild({
@@ -663,6 +670,9 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         ...(isolatedCwd === undefined ? {} : { isolatedCwd }),
         ...(deps.outputFilePath === undefined ? {} : { outputFilePath: deps.outputFilePath }),
         ...(deps.outputInitialPrompt === undefined ? {} : { outputInitialPrompt: deps.outputInitialPrompt }),
+        ...(plan.context === undefined ? {} : { context: plan.context }),
+        ...(plan.resume === undefined ? {} : { resume: plan.resume }),
+        ...(deps.jobId === undefined ? {} : { jobId: deps.jobId }),
         isolated: effectiveIsolated,
         client,
         skillPointers: deps.skillPointers(agent, callSkills),
@@ -720,7 +730,7 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
 
   if (plan.mode === "chain") {
     let previous = "";
-    const startIndex = 0;
+    const startIndex = plan.resumedStepIndex ?? 0;
     for (const [index, step] of plan.steps.entries()) {
       if (index < startIndex) continue;
       const task = previous === "" ? step.task : `${step.task}\n\nPrevious step output:\n${previous}`;
@@ -734,7 +744,9 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
     return { outcomes, sessionState: sessionSpend };
   }
 
-  const pending = plan.steps.map((step, index) => ({ step, index }));
+  const pending = plan.steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ index }) => index >= (plan.resumedStepIndex ?? 0));
   const results = await pool(pending, deps.maxConcurrent ?? MAX_CONCURRENT, async ({ step, index }) => {
     const result = await runStep(step, step.task, index);
     if (!("refused" in result)) deps.onStep?.(result, index, plan.steps.length);

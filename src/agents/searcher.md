@@ -1,7 +1,7 @@
 ---
 name: searcher
 description: Search the web and record sourced findings as sources/NN-slug.md notes
-model: kilofree/nvidia/nemotron-3.5-super-vl:free
+model: free-kilo/nvidia/nemotron-3.5-super-vl:free
 tools: ["web_search", "web_fetch", "read", "grep", "find", "ls", "write"]
 skills: []
 thinking: low

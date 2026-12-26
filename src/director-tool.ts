@@ -267,6 +267,7 @@ async function runSteerIteration(
   callLimits: BudgetScope,
   sessionLimits: BudgetScope,
   stepIndex: number,
+  jobId?: string,
 ): Promise<RunOutcome> {
   // A steer re-run must keep the agent's isolation contract: an agent with
   // `isolated: true` in its frontmatter stays isolated on steer iterations too.
@@ -282,6 +283,7 @@ async function runSteerIteration(
     false,
     deps.confinementLevel,
     isolated,
+    jobId,
   );
   const childCounter = { state: emptyBudget(), reserved: 0 };
   return await deps.runChild({
@@ -294,6 +296,7 @@ async function runSteerIteration(
     ...(confinementLevel === undefined ? {} : { confinementLevel }),
     ...(isolatedCwd === undefined ? {} : { isolatedCwd }),
     ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+    ...(jobId === undefined ? {} : { jobId }),
     ...(isolated ? { isolated } : {}),
     client,
     skillPointers: deps.skillPointers(agent, undefined),
@@ -447,6 +450,9 @@ export async function executeDirectorTool(
       ...(jobId === undefined ? {} : { outputFilePath: jobOutputFile(jobId) }),
       ...(jobId === undefined ? {} : { outputInitialPrompt: jobInitialPrompt(jobId) }),
       ...(jobId === undefined ? {} : { onCompaction: (usage) => emitDirectorEvent(runtime.pi, DIRECTOR_EVENTS.compacted, { jobId, tokens: usage.totalTokens }) }),
+      // The job id lands in the child's rules file so steer acknowledgements from the
+      // child's input hook carry it; `runChild` forwards it to `createClient`.
+      ...(jobId === undefined ? {} : { jobId }),
     };
   }
 
@@ -540,7 +546,7 @@ export async function executeDirectorTool(
 
       while (stepIndex < maxSteps && !stopped) {
         stepIndex += 1;
-        const run = await runSteerIteration(deps, agent, steer.task, callLimits, runtime.sessionLimits, stepIndex);
+        const run = await runSteerIteration(deps, agent, steer.task, callLimits, runtime.sessionLimits, stepIndex, targetJobId);
         stepOutcomes.push(
           toOutcome(
             { agent: agent.name, task: steer.task, label: `steer-${stepIndex}` },

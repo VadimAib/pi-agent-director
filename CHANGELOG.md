@@ -1,5 +1,43 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **T12 — Child-side steer handling**: children now react to mid-run steer commands.
+  - `src/steer.ts`: `SteerPayload` / `parseSteerPayload` (child recognises the `{ kind: "steer" }` follow-up envelope); `SteerAck` / `parseSteerAck`.
+  - `src/runner.ts`: `RulesFile` carries `jobId` + `criterionPath`; `createClient`/`DispatchDeps` accept `jobId` and write it into the rules file.
+  - `src/index.ts` (child role): steer queue drained from the event bus; cross-process commands arrive via the `input` hook (parent → `client.followUp()`), parsed and re-published on the bus; `newTask` → `sendUserMessage(followUp)`, `switchModel` → `pi.setModel`, `cancel` → `ctx.abort()`, `criterion` → persisted to `criterionPath`.
+  - `src/director-tool.ts` / `src/tool.ts`: `jobId` flows through `createClient` → rules file; `runSteerIteration` keeps passing it on.
+  - Tests: `steer.test.ts` extended with payload/ack parsing and bus round-trip; `fork-verify.test.ts` updated (confinement now implemented, not "absent").
+
+### Changed
+- `src/steer.ts`: `subscribeSteer` no longer imports unused `publishSteerAck`/`isSteerAck` paths.
+- **Tests relocated**: `tests/*.test.ts`, `tests/harness.mjs`, `tests/integration.mjs` moved to `.dev/tests/`. `package.json` scripts (`test:harness`, `test:integration`) and `tsconfig.json` (`include`) updated to point at the new location. `.gitignore` excludes `.dev/`, so tests no longer ship in `dist/`.
+- `pi` version verified on: 1.11.0 → 1.12.0.
+
+### Added
+- **T16 — `npm run check-deps`** (`.dev/tests/check-deps.mjs`): peer-dependency range guard asserting every peer uses `>=X <2` (no `latest`, no exact pins without an upper major bound). Wired into `package.json` scripts.
+- **T19 — spawn argument validation** in `src/subagents-api.ts`: `validateSpawnOptions()` checks `maxTokens` / `timeoutMs` (positive integers), `maxCostUsd` (positive number), `confinement` (`none` | `policy` | `kernel`); `spawn` throws before planning on invalid options. Versioned envelope `{ v, api }` at `Symbol.for("pi:service:agent-director:v1")` remains.
+
+### Changed
+- **T22 — `.pi/agents/worker.md`**: system prompt rewritten as the reference-agent example (role, tools/permissions, budget wrap-up, output summary); full frontmatter retained (name, description, model, tools, skills, thinking, confinement, permissions).
+
+### Docs
+- **T5 / T8 / T16 / T19 / T22**: decision-log rows D1–D5 added to recreated `.dev/ARCHITECTURE.md` (frozen spec + decision log). `.dev/STATE.md` recreated with the P0/P1/P2 task board; T5, T8, T16, T19, T22 moved to Completed.
+
+### Changed
+- `src/steer.ts`: removed unused `parseSteerAck` / `formatSteerAck` dead code and `SteerAck` interface. `subscribeSteer` and `parseSteerPayload` are the only exported parsing helpers now.
+- `src/index.ts`: `pi.setModel({ provider, id: model } as never)` → `as unknown as Model<never>` with `import type { Model } from "@earendil-works/pi-ai"`; unused `formatSteerAck` import removed.
+- `src/runner.ts`: added `cleanupStaleTempDirs()` (row D6) — removes `pi-agent-director-*` dirs from `os.tmpdir()` older than 24 h; called on every extension load. Best-effort, never blocks the host.
+- `AGENTS.md`: `src/steer.ts` layer-map row now documents `SteerCommand.criterion` and the `criterionPath` JSONL sidecar.
+- `.dev/STATE.md`: T9 removed as phantom (no definition in any task board).
+
+## [1.5.1] — 2026-12-26
+
+### Changed
+- Agent frontmatter `model` renamed from `kilofree/nvidia/nemotron-3.5-super-vl:free` to `free-kilo/nvidia/nemotron-3.5-super-vl:free` in all `.pi/agents/*.md` and `src/agents/*.md` files. Matches the `free-kilo` provider from `pi-live-free-models`.
+- `AGENTS.md`, `CHANGELOG.md`, `tests/integration.mjs`: provider `kilofree` → `free-kilo` everywhere.
+
 ## [1.5.0] — 2026-12-26
 
 ### Added
@@ -31,7 +69,7 @@
 
 ### Fixed
 
-- `src/runner.ts`: child model priority changed from `step > call > agent > parent` to `step > call > parent > agent`. A child now inherits the parent session's model unless an explicit override is set; the agent's frontmatter `model` (e.g. `kilofree/nvidia/nemotron-3.5-super-vl:free` in `.pi/agents/*.md`) is only a fallback when the parent session has no model. This prevents the agent frontmatter model from silently overriding the parent's model.
+- `src/runner.ts`: child model priority changed from `step > call > agent > parent` to `step > call > parent > agent`. A child now inherits the parent session's model unless an explicit override is set; the agent's frontmatter `model` (e.g. `free-kilo/nvidia/nemotron-3.5-super-vl:free` in `.pi/agents/*.md`) is only a fallback when the parent session has no model. This prevents the agent frontmatter model from silently overriding the parent's model.
 
 ## [1.4.0]
 

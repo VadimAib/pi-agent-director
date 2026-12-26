@@ -1,5 +1,5 @@
 - Category: source file scan
-- URL: file://F:/pi-agent-director/tests/output-file.test.ts
+- URL: file://F:/pi-agent-director/.dev/tests/output-file.test.ts
 - Language: typescript
 
 ## Key takeaways

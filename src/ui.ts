@@ -302,7 +302,7 @@ function shortSkillDescription(description: string): string {
 /**
  * The call shapes the catalog shows the model. The catalog is the only place the model
  * sees the shape of a call, so every entry must be a call `planDirector` accepts: an example
- * that is rejected teaches a failure (Q115). `tests/consistency.test.ts` feeds each entry
+ * that is rejected teaches a failure (Q115). `.dev/tests/consistency.test.ts` feeds each entry
  * to `planDirector`.
  */
 export const CALL_SHAPES: readonly string[] = [

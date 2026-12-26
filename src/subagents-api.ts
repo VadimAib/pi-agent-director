@@ -38,6 +38,43 @@ import { deliverSteer, steerClients } from "./director-tool.ts";
 import { publishSteer, type SteerCommand } from "./steer.ts";
 import type { BriefOutcome, BriefDetails } from "./result.ts";
 
+const VALID_CONFINEMENT: ReadonlySet<ConfinementLevel> = new Set([
+  "none",
+  "policy",
+  "kernel",
+]);
+
+function positiveInt(value: unknown, field: string): void {
+  if (value === undefined) return;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`subagents: "${field}" must be a positive integer`);
+  }
+}
+
+function positiveNumber(value: unknown, field: string): void {
+  if (value === undefined) return;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`subagents: "${field}" must be a positive number`);
+  }
+}
+
+/** Validate `spawn` options before planning. Throws on malformed arguments so
+ *  callers (other extensions through the cross-extension API) fail fast instead
+ *  of dispatching an unusable job. */
+export function validateSpawnOptions(options: SpawnOptions): void {
+  positiveInt(options.maxTokens, "maxTokens");
+  positiveNumber(options.maxCostUsd, "maxCostUsd");
+  positiveInt(options.timeoutMs, "timeoutMs");
+  if (
+    options.confinement !== undefined &&
+    !VALID_CONFINEMENT.has(options.confinement)
+  ) {
+    throw new Error(
+      'subagents: "confinement" must be one of "none", "policy", "kernel"',
+    );
+  }
+}
+
 export const SUBAGENTS_API_KEY = Symbol.for("pi:service:agent-director");
 
 export interface SubagentRecord {
@@ -83,12 +120,12 @@ export interface SubagentsAPI {
 
 /** Publish a SubagentsAPI implementation on globalThis. */
 export function publishSubagentsAPI(api: SubagentsAPI): void {
-  (globalThis as any)[SUBAGENTS_API_KEY] = api;
+  (globalThis as Record<symbol, SubagentsAPI | undefined>)[SUBAGENTS_API_KEY] = api;
 }
 
 /** Retrieve the previously published SubagentsAPI, or undefined. */
 export function getSubagentsAPI(): SubagentsAPI | undefined {
-  return (globalThis as any)[SUBAGENTS_API_KEY];
+  return (globalThis as Record<symbol, SubagentsAPI | undefined>)[SUBAGENTS_API_KEY];
 }
 
 /** Protocol version for the typed cross-extension API envelope. */
@@ -104,12 +141,12 @@ export interface SubagentsAPIEnvelope {
  *  for backward compatibility; the versioned key lets consumers check the protocol. */
 export function publishSubagentsAPIVersioned(api: SubagentsAPI): void {
   publishSubagentsAPI(api);
-  (globalThis as any)[Symbol.for("pi:service:agent-director:v1")] = { v: API_VERSION, api };
+  (globalThis as Record<symbol, SubagentsAPIEnvelope | undefined>)[Symbol.for("pi:service:agent-director:v1")] = { v: API_VERSION, api };
 }
 
 /** Retrieve the versioned SubagentsAPI envelope, or undefined. */
 export function getSubagentsAPIVersioned(): SubagentsAPIEnvelope | undefined {
-  return (globalThis as any)[Symbol.for("pi:service:agent-director:v1")];
+  return (globalThis as Record<symbol, SubagentsAPIEnvelope | undefined>)[Symbol.for("pi:service:agent-director:v1")];
 }
 
 /** The runtime the SubagentsAPI needs; index.ts supplies it from the factory closure. */
@@ -211,6 +248,7 @@ export function createSubagentsAPI(runtime: SubagentsRuntime): SubagentsAPI {
   }
 
   function spawn(options: SpawnOptions): string {
+    validateSpawnOptions(options);
     const jobId = generateJobId();
 
     const planned = planDirector(

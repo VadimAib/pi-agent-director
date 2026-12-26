@@ -1,7 +1,7 @@
 ---
 name: security-auditor
 description: Security audit and vulnerability scanning
-model: kilofree/nvidia/nemotron-3.5-super-vl:free
+model: free-kilo/nvidia/nemotron-3.5-super-vl:free
 tools: ["read", "grep", "find", "ls"]
 skills: ["security-scan"]
 thinking: medium

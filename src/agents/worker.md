@@ -1,7 +1,7 @@
 ---
 name: worker
 description: General-purpose subagent for director orchestration
-model: kilofree/nvidia/nemotron-3.5-super-vl:free
+model: free-kilo/nvidia/nemotron-3.5-super-vl:free
 tools: ["read", "grep", "find", "ls", "bash"]
 skills: []
 thinking: low

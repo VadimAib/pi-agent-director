@@ -11,11 +11,12 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RpcClient, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { RpcClient } from "@earendil-works/pi-coding-agent";
+import type { SandboxPolicy } from "pi-confinement-core";
 import { writeInitialEntry, appendEntry } from "./output-file.ts";
 import type { AgentConfig, ConfinementLevel, ThinkingLevel } from "./agents.ts";
 import { emptyBudget, recordUsage, addUsage, type BudgetScope, type BudgetState, type UsageTotals } from "./budget.ts";
@@ -25,6 +26,35 @@ import type { ConfinementLevelWithUnavailable } from "./confinement.ts";
 export const RULES_ENV = "PI_AGENT_DIRECTOR_RULES";
 export const RULES_FILE = "rules.json";
 export const RULES_VERSION = 1;
+
+/** Prefix for temp directories created by this extension. */
+export const TEMP_DIR_PREFIX = "pi-agent-director-";
+
+/**
+ * Remove stale temporary directories left by crashed or killed child runs.
+ * Safe to call on every extension load: only matches our own prefix and is
+ * limited to the OS temp dir. Directories newer than `maxAgeMs` (default 24h)
+ * are kept — they may belong to a still-running child.
+ */
+export function cleanupStaleTempDirs(maxAgeMs = 86_400_000): void {
+  try {
+    const base = tmpdir();
+    for (const name of readdirSync(base)) {
+      if (!name.startsWith(TEMP_DIR_PREFIX)) continue;
+      const full = join(base, name);
+      try {
+        const stat = statSync(full);
+        if (Date.now() - stat.mtimeMs > maxAgeMs) {
+          rmSync(full, { recursive: true, force: true });
+        }
+      } catch {
+        // Unreadable dir: skip, don't block the extension load.
+      }
+    }
+  } catch {
+    // temp dir not readable: cleanup is best-effort, never block the host.
+  }
+}
 
 export function looksLikePiEntry(path: string): boolean {
   return /(?:^|[\\/])pi-coding-agent[\\/]|pi-launcher\.(?:c|m)?js$/.test(path);
@@ -63,6 +93,12 @@ export interface RulesFile {
   version: number;
   cwd: string;
   rules: any[];
+  /** The parent job that spawned this child; the child publishes steer
+   *  acknowledgements under this id so the parent can match them. */
+  jobId?: string;
+  /** Path to the file where the child persists iterate-until criterion
+   *  expressions it receives mid-run, for the parent to read after the run. */
+  criterionPath?: string;
 }
 
 export interface RulesHandoff {
@@ -71,10 +107,21 @@ export interface RulesHandoff {
   cleanup: () => void;
 }
 
-export function writeRulesFile(rules: readonly any[], cwd: string): RulesHandoff {
+export function writeRulesFile(
+  rules: readonly any[],
+  cwd: string,
+  jobId?: string,
+): RulesHandoff {
   const dir = mkdtempSync(join(tmpdir(), "pi-agent-director-"));
   const path = join(dir, RULES_FILE);
-  const file: RulesFile = { version: RULES_VERSION, cwd, rules: [...rules] };
+  const criterionPath = join(dir, "criterion.json");
+  const file: RulesFile = {
+    version: RULES_VERSION,
+    cwd,
+    rules: [...rules],
+    ...(jobId === undefined ? {} : { jobId }),
+    ...(jobId === undefined ? {} : { criterionPath }),
+  };
   writeFileSync(path, JSON.stringify(file), "utf-8");
   return {
     path,
@@ -152,7 +199,7 @@ export async function wrapWithSandboxArgv(
   if (policy.level === "none") return undefined;
 
   const { wrapSpawn } = await import("pi-confinement-core");
-  const wrapped = await wrapSpawn({ command, args, cwd, env }, policy as never);
+  const wrapped = await wrapSpawn({ command, args, cwd, env }, policy as unknown as SandboxPolicy);
   return {
     argv: [wrapped.command, ...wrapped.args],
     env: wrapped.env,
@@ -303,6 +350,7 @@ export async function createClient(
   noSkills = false,
   confinementLevel?: ConfinementLevelWithUnavailable,
   isolated = false,
+  jobId?: string,
 ): Promise<{ client: ChildClient; confinementLevel?: string; isolatedCwd?: string }> {
   // Isolated run: the child works in a fresh temporary directory instead of the
   // parent's working directory, so it cannot touch the parent's files. The dir is
@@ -313,7 +361,7 @@ export async function createClient(
   if (isolated) isolatedDir = mkdtempSync(join(tmpdir(), "pi-agent-director-iso-"));
   const childCwd = isolatedDir ?? cwd;
 
-  const handoff = writeRulesFile(agent.permissions ?? [], childCwd);
+  const handoff = writeRulesFile(agent.permissions ?? [], childCwd, jobId);
   const cliPath = resolveHostCliPath();
   const model = resolveChildModel(agent, parent, modelOverride);
   const thinking = resolveChildThinking(agent, parent);
@@ -518,6 +566,9 @@ export interface RunRequest {
   /** Called when a `compaction_end` event is received from the child, with the
    *  recovered usage totals. */
   onCompaction?: (usage: UsageTotals) => void;
+  /** The job id for this run; handed to `createClient` so the rules file names it
+   *  and the child's steer acknowledgements carry it. */
+  jobId?: string;
 }
 
 export interface SessionCounter {

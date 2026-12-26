@@ -13,7 +13,7 @@
  *            enforces them in the `tool_call` hook.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -22,6 +22,8 @@ import {
   type ExtensionContext,
   type Skill,
 } from "@earendil-works/pi-coding-agent";
+import type { Model } from "@earendil-works/pi-ai";
+import type { Static } from "typebox";
 import { discoverAgents, loadShippedAgents, type AgentConfig } from "./agents.ts";
 import { executeDirectorTool } from "./director-tool.ts";
 import { executeDirectorResultTool } from "./director-result-tool.ts";
@@ -34,10 +36,10 @@ import {
   type BudgetScope,
 } from "./budget.ts";
 import { enforceToolCall, type PermissionRule } from "./permissions.ts";
-import { readJobRecords, restoreBudget, appendJob } from "./records.ts";
+import { readJobRecords, restoreBudget, appendJob, type CustomEntryLike } from "./records.ts";
 import { directorToolOutputSchema, type BriefOutcome } from "./result.ts";
-import { RULES_ENV, readRulesFile, inheritedModel, splitModel } from "./runner.ts";
-import { publishSteer, publishSteerAck, subscribeSteer, STEER_CHANNEL, type SteerCommand } from "./steer.ts";
+import { cleanupStaleTempDirs, RULES_ENV, readRulesFile, inheritedModel, splitModel, type RulesFile } from "./runner.ts";
+import { parseSteerPayload, publishSteer, publishSteerAck, subscribeSteer, STEER_CHANNEL, type SteerCommand } from "./steer.ts";
 import { directorResultParameters, directorParameters } from "./schema.ts";
 import { createMentionCache, discoverSkills } from "./skills.ts";
 import {
@@ -82,6 +84,9 @@ function readSettingsAllowKernel(): boolean {
 const EXTENSION_ENTRY = fileURLToPath(new URL("../index.ts", import.meta.url));
 
 export default function directorExtension(pi: ExtensionAPI): void {
+  // Best-effort: remove stale temp dirs left by crashed/killed children. Runs on every
+  // extension load (parent and child); cheap, idempotent, and never blocks the host.
+  cleanupStaleTempDirs();
   const mentionCache = createMentionCache();
   let agents: AgentConfig[] = [];
   // The agents shipped with this package are known at load time; user-added agents
@@ -206,8 +211,58 @@ export default function directorExtension(pi: ExtensionAPI): void {
     setSessionLimits(sessionLimits());
     clearStepWidget();
 
-    // Child role: the parent left rules behind for us.
+    // Child role: read the rules file the parent left behind (Q43), and remember the
+    // job/criterion paths named there for the steer protocol. Cross-process steer
+    // commands arrive through the `input` hook as follow-up messages the parent's
+    // `deliverSteer` delivered via `client.followUp()` — the message lands in the
+    // child's input queue, not on its in-memory event bus, so `parseSteerPayload`
+    // recognises the `{ kind: "steer" }` envelope and re-queues it for the same
+    // in-process bus the child is subscribed to. This makes one code path serve both
+    // channels: in-process steer (embedded session) and cross-process steer (spawned
+    // child) converge on `subscribeSteer`, which flushes the queue from
+    // `before_agent_start`.
     const handoff = readRulesFile(process.env[RULES_ENV]);
+    let childCriterionPath: string | undefined;
+    let steerQueue: SteerCommand[] = [];
+    let steerFloodWarned = false;
+    const drainSteerQueue = (): void => {
+      while (steerQueue.length > 0) {
+        const command = steerQueue.shift()!;
+        switch (command.type) {
+          case "newTask":
+            pi.sendUserMessage(command.task, { deliverAs: "followUp" });
+            break;
+          case "switchModel": {
+            const { provider, model } = splitModel(command.model);
+            void pi.setModel({ provider, id: model } as unknown as Model<never>).then(
+              (ok) => publishSteerAck(pi.events, command.jobId, ok, ok ? undefined : `model ${command.model} not available`),
+              (error: unknown) => publishSteerAck(pi.events, command.jobId, false, error instanceof Error ? error.message : String(error)),
+            );
+            break;
+          }
+          case "cancel":
+            ctx.abort();
+            break;
+          case "criterion": {
+            // Remember the iterate-until expression and persist it so the parent can
+            // read it back after the run (cross-process: in-memory state cannot survive
+            // a spawn boundary). The parent's own criterion loop in director-tool.ts
+            // remains the source of truth; this file is observability.
+            if (childCriterionPath !== undefined) {
+              try {
+                writeFileSync(childCriterionPath, JSON.stringify({ jobId: command.jobId, expr: command.expr }), "utf-8");
+              } catch {
+                // A missing writable path must not block the steer.
+              }
+            }
+            break;
+          }
+        }
+        if (steerQueue.length > 20 && !steerFloodWarned) {
+          steerFloodWarned = true;
+        }
+      }
+    };
     if (handoff !== undefined) {
       if ("error" in handoff) {
         rulesError = handoff.error;
@@ -215,44 +270,49 @@ export default function directorExtension(pi: ExtensionAPI): void {
       } else {
         rulesError = undefined;
         sessionRules = handoff.file.rules;
+        childCriterionPath = handoff.file.criterionPath;
       }
     }
-
-    // Child role: subscribe to steer commands on the shared event bus. A running child
-    // acts on newTask / switchModel / cancel / criterion mid-run (D6, option b).
     if (childRole) {
-      let abortChild: (() => void) | undefined;
       const unsubscribe = subscribeSteer(pi.events, (command) => {
-        pendingSteer.set(command.jobId, command);
-        void publishSteerAck(pi.events, command.jobId, true);
-
-        switch (command.type) {
-          case "newTask": {
-            // Replace the running child's task mid-run: inject as a follow-up user message.
-            pi.sendUserMessage(command.task, { deliverAs: "followUp" });
-            break;
-          }
-          case "switchModel": {
-            // Change the child's model mid-run without stopping the session.
-            const { provider, model } = splitModel(command.model);
-            void pi.setModel({ provider, id: model } as any);
-            break;
-          }
-          case "cancel":
-            // Abort the current turn.
-            abortChild?.();
-            break;
-          case "criterion":
-            // Remember the iterate-until expression; the child's run loop evaluates it
-            // after each step (criterion.ts). Stored with the job for the parent to read.
-            pendingSteer.set(command.jobId, { ...command, type: "criterion" });
-            break;
-        }
+        steerQueue.push(command);
+        drainSteerQueue();
+        publishSteerAck(pi.events, command.jobId, true);
       });
-      // Capture the session's abort so steer cancel can stop the current turn.
-      abortChild = ctx.abort.bind(ctx);
-      // Keep the subscription alive for the session; unsubscribe on shutdown.
-      pi.on("session_shutdown", async () => {
+      // Cross-process steer channel: the parent's `deliverSteer` sends commands to a
+      // spawned child via `client.followUp()`. The message lands in this hook, not on
+      // the in-memory bus; parse it and feed it back into the same queue.
+      pi.on("input", (event) => {
+        if (childRole) {
+          const payload = parseSteerPayload(event.text);
+          if (payload !== undefined) {
+            const command: SteerCommand =
+              payload.type === "newTask"
+                ? { type: "newTask", jobId: payload.jobId, task: payload.task }
+                : payload.type === "switchModel"
+                  ? { type: "switchModel", jobId: payload.jobId, model: payload.model }
+                  : payload.type === "criterion"
+                    ? { type: "criterion", jobId: payload.jobId, expr: payload.expr, ...(payload.criterion === undefined ? {} : { criterion: payload.criterion }) }
+                    : { type: "cancel", jobId: payload.jobId };
+            publishSteer(pi.events, command);
+            // Reply on the same channel so the parent can acknowledge in-memory
+            // (cross-process the ack is fire-and-forget; the file-based criterion
+            // persistence is the authoritative path).
+            pi.events.emit(STEER_CHANNEL, {
+              kind: "steer_ack",
+              jobId: command.jobId,
+              type: command.type,
+              ok: true,
+              channel: "followUp",
+            });
+            // Consume the message so the steer envelope is not passed to the model
+            // as a user prompt; the queue's drain already acted on it.
+            return { action: "handled" };
+          }
+        }
+        return undefined;
+      });
+      pi.on("session_shutdown", () => {
         unsubscribe();
       });
     }
@@ -264,7 +324,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
 
     // Parent role: recover the session budget from the branch, never from message sums.
     // A corrupt record means the spend is unknown; refusing is the only safe answer.
-    const restored = restoreBudget(ctx.sessionManager.getBranch() as never);
+    const restored = restoreBudget(ctx.sessionManager.getBranch() as unknown as readonly CustomEntryLike[]);
     if ("error" in restored) {
       budgetError = restored.error;
     } else {
@@ -275,7 +335,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
 
     // Parent role: recover background jobs from the branch (Q72). A job recorded as
     // `running` was cut off by the restart and is reported as `interrupted`.
-    restoreJobs(readJobRecords(ctx.sessionManager.getBranch() as never));
+    restoreJobs(readJobRecords(ctx.sessionManager.getBranch() as unknown as readonly CustomEntryLike[]));
 
     // Parent role: publish the SubagentsAPI on globalThis for cross-extension access.
     // Published once per session after skills and parent model are known.
@@ -365,7 +425,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
   pi.on("session_shutdown", async () => {
     // Unpublish the SubagentsAPI so other extensions cannot call into a dead session.
     if (subagentsAPI !== undefined) {
-      delete (globalThis as any)[SUBAGENTS_API_KEY];
+      delete (globalThis as Record<symbol, SubagentsAPI | undefined>)[SUBAGENTS_API_KEY];
       subagentsAPI = undefined;
     }
     // Release the pi-confinement event-bus subscription on teardown. Best-effort: a
@@ -461,7 +521,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
     prepareArguments: (args) => {
       const result = normalizeToolArgs(args);
       argsWereNormalized = result.changed;
-      return result.value as never;
+      return result.value as unknown as Static<typeof directorParameters>;
     },
     outputSchema: directorToolOutputSchema,
     promptSnippet: "director: orchestrate isolated subagent sessions with steer, cancel and live widget",

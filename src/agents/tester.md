@@ -1,7 +1,7 @@
 ---
 name: tester
 description: Test writing and execution
-model: kilofree/nvidia/nemotron-3.5-super-vl:free
+model: free-kilo/nvidia/nemotron-3.5-super-vl:free
 tools: ["read", "bash", "grep"]
 skills: ["test-writing"]
 thinking: medium

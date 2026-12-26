@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Code review and quality analysis
-model: kilofree/nvidia/nemotron-3.5-super-vl:free
+model: free-kilo/nvidia/nemotron-3.5-super-vl:free
 tools: ["read", "grep", "find", "ls"]
 skills: ["code-review"]
 thinking: medium

@@ -41,6 +41,8 @@ export interface SteerCommandCriterion {
   type: "criterion";
   jobId: string;
   expr: string;
+  /** Optional human-readable description of the criterion. */
+  criterion?: string;
 }
 
 export type SteerCommand = SteerCommandNewTask | SteerCommandSwitchModel | SteerCommandCancel | SteerCommandCriterion;
@@ -65,6 +67,44 @@ export function subscribeSteer(events: EventBus, handler: (command: SteerCommand
 export function publishSteerAck(events: EventBus, jobId: string, ok: boolean, reason?: string): void {
   events.emit(STEER_CHANNEL, { jobId, ok, reason });
 }
+
+/**
+ * The payload the parent delivers to a child through `client.followUp()`
+ * (`JSON.stringify({ kind: "steer", ...command })`). The child's `input` hook
+ * sees it as plain text; `parseSteerPayload` recognises only this envelope.
+ */
+export type SteerPayload =
+  | { kind: "steer"; type: "newTask"; jobId: string; task: string }
+  | { kind: "steer"; type: "switchModel"; jobId: string; model: string }
+  | { kind: "steer"; type: "criterion"; jobId: string; expr: string; criterion?: string }
+  | { kind: "steer"; type: "cancel"; jobId: string };
+
+/** Parse a follow-up message the parent delivered to a child. Returns undefined for
+ *  anything that is not the steer envelope (ordinary user prompts included). */
+export function parseSteerPayload(text: string): SteerPayload | undefined {
+  let record: unknown;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof record !== "object" || record === null || Array.isArray(record)) return undefined;
+  const payload = record as Record<string, unknown>;
+  if (payload.kind !== "steer" || typeof payload.jobId !== "string" || payload.jobId === "") return undefined;
+  switch (payload.type) {
+    case "newTask":
+      return typeof payload.task === "string" ? { kind: "steer", type: "newTask", jobId: payload.jobId, task: payload.task } : undefined;
+    case "switchModel":
+      return typeof payload.model === "string" ? { kind: "steer", type: "switchModel", jobId: payload.jobId, model: payload.model } : undefined;
+    case "cancel":
+      return { kind: "steer", type: "cancel", jobId: payload.jobId };
+    case "criterion":
+      return typeof payload.expr === "string" ? { kind: "steer", type: "criterion", jobId: payload.jobId, expr: payload.expr, ...(typeof payload.criterion === "string" ? { criterion: payload.criterion } : {}) } : undefined;
+    default:
+      return undefined;
+  }
+}
+
 
 function isSteerCommand(value: unknown): value is SteerCommand {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;

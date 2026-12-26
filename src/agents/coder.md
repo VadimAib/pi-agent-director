@@ -1,7 +1,7 @@
 ---
 name: coder
 description: Code writing and modification
-model: kilofree/nvidia/nemotron-3.5-super-vl:free
+model: free-kilo/nvidia/nemotron-3.5-super-vl:free
 tools: ["read", "edit", "write", "bash"]
 skills: []
 thinking: medium

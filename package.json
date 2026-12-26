@@ -22,9 +22,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:harness": "node tests/harness.mjs",
+    "test:harness": "node .dev/tests/harness.mjs",
     "build": "tsc -p tsconfig.build.json",
-    "test:integration": "node tests/integration.mjs"
+    "test:integration": "node .dev/tests/integration.mjs",
+    "check-deps": "node .dev/tests/check-deps.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.10.0 <2",
