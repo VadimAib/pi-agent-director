@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.5.0] — 2026-12-26
+
+### Added
+- README: "When to use `director`" section — describes `director`'s niche (orchestrate multiple isolated subagent sessions, steer/cancel mid-run, iterate-until criterion, background wake-up, shared session budget, resume, call context, worktree isolation) so the model can distinguish it from simple delegation tools without naming them.
+
+### Changed
+- System prompt catalog section renamed from `agent_catalog` to `director_catalog` so it no longer collides with brief's `agent_catalog` when both extensions are loaded in one session.
+- Command renamed from `/agents` to `/director-agents` so it no longer collides with brief's `/agents` when both extensions are loaded in one session.
+- `README.md`, `src/director-tool.ts`, `src/ui.ts`: all `/agents` references updated to `/director-agents`.
+- `package.json`: version `1.4.2` → `1.5.0`.
+
 ## [1.4.2]
 
 ### Added

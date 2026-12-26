@@ -85,7 +85,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
   const mentionCache = createMentionCache();
   let agents: AgentConfig[] = [];
   // The agents shipped with this package are known at load time; user-added agents
-  // (project/global) appear at session_start and are listed by /agents and the catalog.
+  // (project/global) appear at session_start and are listed by /director-agents and the catalog.
   const shippedAgents = loadShippedAgents();
   const agentDescriptionSuffix = agentListSuffix(shippedAgents);
   /** Skills discovered at `session_start`, so the catalog lists them without per-turn I/O. */
@@ -349,7 +349,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
         const opts = (event as { systemPromptOptions?: { sections?: Record<string, string> } }).systemPromptOptions;
         if (opts !== undefined) {
           if (opts.sections === undefined) opts.sections = {};
-          opts.sections["agent_catalog"] = catalog;
+          opts.sections["director_catalog"] = catalog;
         }
       }
     }
@@ -425,11 +425,11 @@ export default function directorExtension(pi: ExtensionAPI): void {
   /** List all available agents with their tools and description. Mirrors brief's `/agents`
    *  so the parent model can always see what subagents exist without re-reading the
    *  tool description or the system-prompt catalog section. */
-  pi.registerCommand("agents", {
+  pi.registerCommand("director-agents", {
     description: "List the agents available to the director tool",
     handler: async (_args, ctx) => {
       if (!ctx.hasUI) {
-        ctx.ui.notify("director: /agents needs an interactive UI", "warning");
+        ctx.ui.notify("director: /director-agents needs an interactive UI", "warning");
         return;
       }
       ctx.ui.notify(agentsListing(agents), "info");
@@ -472,7 +472,7 @@ export default function directorExtension(pi: ExtensionAPI): void {
       "Use director when different sub-steps need different agents (coder, reviewer, explorer, tester, security-auditor, worker) or different skills.",
       "Do not use director for a single, simple task that one agent can complete directly — that adds unnecessary orchestration overhead.",
       "Every director call reports tokens, cost and elapsed time per child and per session.",
-      "Call /agents to see the full list of available agents before choosing one.",
+      "Call /director-agents to see the full list of available agents before choosing one.",
       "After the tool result returns, wait for the user's next message; do not start new work on your own.",
     ],
 

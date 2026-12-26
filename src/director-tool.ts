@@ -151,7 +151,7 @@ function directorHelpText(): string {
   lines.push("  { \"tasks\": [ { \"task\": \"Search for sources on tokens vs strings\", \"agent\": \"searcher\" } ] }");
   lines.push("");
   lines.push("Background mode is the default: the call returns a jobId immediately and you are woken with");
-  lines.push("the digest — do not poll director-result. Call /agents to see available agents.");
+  lines.push("the digest — do not poll director-result. Call /director-agents to see available agents.");
   return lines.join("\n");
 }
 

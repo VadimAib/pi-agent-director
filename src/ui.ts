@@ -289,7 +289,7 @@ export function agentListSuffix(agents: readonly AgentConfig[]): string {
   const more = agents.length - shown.length;
   const names = shown.map((agent) => `"${agent.name}"`).join(", ");
   const tail = more > 0 ? `, and ${more} more` : "";
-  return ` Available agents: ${names}${tail}. Use /agents for the full list.`;
+  return ` Available agents: ${names}${tail}. Use /director-agents for the full list.`;
 }
 
 /** One-line skill description for the catalog: whitespace collapsed, trailing period

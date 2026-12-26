@@ -25,12 +25,33 @@ One tool: `director`. Orchestrate isolated Pi subagent sessions from a parent se
 
 
 
-## /agents command
+## When to use `director`
 
-Run `/agents` in your Pi session to see the full list of available subagents with their tools and descriptions:
+`director` is for **orchestrating multiple isolated subagent sessions** from a parent
+session. Use it when you need to do more than start a child and read its digest:
+
+- Start several children in parallel (`tasks[]`) or sequentially (`chain[]`), each with its
+  own agent, model, and permissions.
+- Hand a running background job a new task mid-run (`steer`), switch its model, or cancel
+  it individually (`cancel`).
+- Iterate a child until a criterion is met (fixed keywords or a sandboxed JS expression).
+- Run in the background by default and get woken with the digest when the job finishes —
+  do not poll `director-result`.
+- Keep a shared session budget across all children, with per-child and per-call ceilings.
+- Resume a previous session from a JSONL transcript (`resume` + `resumedStepIndex`).
+- Prepend a call-scoped context block to each child's prompt (`context`).
+- Run a child in an isolated temporary directory with write/edit/bash denied (`isolated`).
+
+If you only need one bounded delegation — start a child, wait for its digest, and there is
+no mid-run control — that is simpler delegation. `director` is for when you need to manage
+children while they run.
+
+## /director-agents command
+
+Run `/director-agents` in your Pi session to see the full list of available subagents with their tools and descriptions:
 
 ```
-/agents
+/director-agents
 ```
 
 This is useful when you need to pick an agent name for a `director` call but don't want to re-read the tool description or the system-prompt catalog section.
@@ -289,7 +310,7 @@ Install the extension directly from npm:
 pi install npm:pi-agent-director
 ```
 
-Published at `pi-agent-director@1.1.3`. No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
+Published at `pi-agent-director@1.5.0`. No separate `npm install` is needed — `pi install` fetches the package from npm and registers it in Pi.
 
 Or add it to your Pi settings under extensions.
 
