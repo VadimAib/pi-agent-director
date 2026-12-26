@@ -63,7 +63,7 @@ describe("director-result", () => {
       repeated: true,
       pollCount: 2,
     });
-    expect((second.content[0]! as { text: string }).text).toContain("already told not to poll");
+    expect((second.content[0]! as { text: string }).text).toContain("do not poll");
 
     // Third poll increments again.
     const third = await executeDirectorResultTool({ pi }, { jobId: "j1" });

@@ -1,7 +1,7 @@
 /**
  * tests/agents.test.ts — agent discovery across the three sources: package (shipped),
  * global (`getAgentDir()`), and project (`.pi/agents`). Asserts what this checkout
- * actually contains: `scout` and `searcher` are not shipped with the package.
+ * actually contains: `scout` is not shipped with the package; `searcher` is.
  */
 
 import { describe, expect, it } from "vitest";
@@ -67,7 +67,7 @@ describe("discoverAgents", () => {
     const agents = loadShippedAgents();
     // src/agents now holds shipped .md agent frontmatter files.
     const names = agents.map((a) => a.name).sort();
-    expect(names).toEqual(["coder", "explorer", "reviewer", "security-auditor", "tester", "worker"]);
+    expect(names).toEqual(["coder", "explorer", "reviewer", "searcher", "security-auditor", "tester", "worker"]);
     for (const agent of agents) {
       expect(agent.source).toBe("package");
       expect(agent.systemPrompt).toBeTruthy();

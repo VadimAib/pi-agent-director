@@ -442,6 +442,10 @@ export default function directorExtension(pi: ExtensionAPI): void {
   pi.registerEntryRenderer<StepEntry>("director-step", renderStepEntry);
 
   // The human's stop for a background job (Q85). A foreground run is stopped with Esc; a
+  // Track whether `prepareArguments` repaired the call args, so `executeDirectorTool`
+  // can warn the model that its input changed (e.g. JSON-string tasks → array).
+  let argsWereNormalized = false;
+
   // background job outlives that signal, so it needs its own command.
   pi.registerTool({
     name: "director",
@@ -454,7 +458,11 @@ export default function directorExtension(pi: ExtensionAPI): void {
     parameters: directorParameters,
     // Runs before schema validation, so a model that emits `tasks` as a JSON string is
     // repaired instead of rejected with `tasks.0: expected object, got string`.
-    prepareArguments: (args) => normalizeToolArgs(args) as never,
+    prepareArguments: (args) => {
+      const result = normalizeToolArgs(args);
+      argsWereNormalized = result.changed;
+      return result.value as never;
+    },
     outputSchema: directorToolOutputSchema,
     promptSnippet: "director: orchestrate isolated subagent sessions with steer, cancel and live widget",
     promptGuidelines: [
@@ -487,26 +495,31 @@ export default function directorExtension(pi: ExtensionAPI): void {
               return false;
             }
           : undefined;
-      return executeDirectorTool(
-        {
-          pi,
-          ctx,
-          agents,
-          sessionCounter,
-          sessionLimits: sessionLimits(),
-          concurrency: concurrency(),
-          lastUserPrompt,
-          budgetError,
-          scheduleReport: wake.schedule,
-          extensionEntry: EXTENSION_ENTRY,
-          allowKernel,
-          confirmKernel,
-          confinement,
-        },
-        params,
-        signal,
-        onUpdate,
-      );
+      try {
+        return await executeDirectorTool(
+          {
+            pi,
+            ctx,
+            agents,
+            sessionCounter,
+            sessionLimits: sessionLimits(),
+            concurrency: concurrency(),
+            lastUserPrompt,
+            budgetError,
+            scheduleReport: wake.schedule,
+            extensionEntry: EXTENSION_ENTRY,
+            allowKernel,
+            confirmKernel,
+            confinement,
+            argsWereNormalized,
+          },
+          params,
+          signal,
+          onUpdate,
+        );
+      } finally {
+        argsWereNormalized = false;
+      }
     },
     renderCall: (args, theme) =>
       renderCall(args, theme, (name) => {

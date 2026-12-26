@@ -128,6 +128,38 @@ interface DirectorEventCompacted {
   tokens: number;
 }
 
+/** Self-documenting help block: what `director` is, when to use it, and the correct shape. */
+function directorHelpText(): string {
+  const lines: string[] = [];
+  lines.push("");
+  lines.push("director — orchestrate isolated Pi subagent sessions from a parent session.");
+  lines.push("");
+  lines.push("What it is: one tool ('director') plus 'director-result' for background jobs. It launches");
+  lines.push("isolated child agents, each with its own budget, model, and permissions, and collects their");
+  lines.push("digests when they finish.");
+  lines.push("");
+  lines.push("When to use it:");
+  lines.push("- 'task' — one child, one job (foreground, blocks the turn).");
+  lines.push("- 'tasks' — up to 8 independent children, 4 at a time (background by default).");
+  lines.push("- 'chain' — sequential children; each sees the previous step's output.");
+  lines.push("- 'steer' / 'cancel' — hand a running background job a new task or stop it.");
+  lines.push("");
+  lines.push("When NOT to use it: a single, simple task that one agent can complete directly — that adds");
+  lines.push("unnecessary orchestration overhead.");
+  lines.push("");
+  lines.push("Correct shape (array of objects, not a JSON string):");
+  lines.push("  { \"tasks\": [ { \"task\": \"Search for sources on tokens vs strings\", \"agent\": \"searcher\" } ] }");
+  lines.push("");
+  lines.push("Background mode is the default: the call returns a jobId immediately and you are woken with");
+  lines.push("the digest — do not poll director-result. Call /agents to see available agents.");
+  return lines.join("\n");
+}
+
+/** Prepend the self-documenting help block to a usage error so the model learns from it. */
+function usageError(message: string): string {
+  return message + directorHelpText();
+}
+
 /** Emit a lifecycle event on the shared event bus. Best-effort: a failed emit must not
  *  break the tool call. */
 function emitDirectorEvent(pi: ExtensionAPI, event: string, payload: unknown): void {
@@ -200,6 +232,11 @@ export interface DirectorToolRuntime {
   lastUserPrompt: string;
   budgetError: string | undefined;
   scheduleReport: () => void;
+  /**
+   * True when `prepareArguments` repaired the call (e.g. a JSON-string `tasks` was
+   * converted to an array of objects). Used to warn the model that its input changed.
+   */
+  argsWereNormalized: boolean;
   /** This package's entry, so the child loads the same code. */
   extensionEntry: string;
   /**
@@ -272,7 +309,7 @@ export async function executeDirectorTool(
 ): Promise<AgentToolResult<BriefDetails | Record<string, never>>> {
   if (runtime.budgetError !== undefined) {
     return {
-      content: [{ type: "text", text: `director: ${runtime.budgetError}` }],
+      content: [{ type: "text", text: usageError("director: " + runtime.budgetError) }],
       details: {},
       isError: true,
     };
@@ -280,7 +317,7 @@ export async function executeDirectorTool(
   const planned = planDirector(params);
   if ("error" in planned) {
     return {
-      content: [{ type: "text", text: `director: ${planned.error}` }],
+      content: [{ type: "text", text: usageError("director: " + planned.error) }],
       details: {},
       isError: true,
     };
@@ -294,12 +331,27 @@ export async function executeDirectorTool(
   );
   if (unknownAgents.length > 0) {
     const available = runtime.agents.map((agent) => `"${agent.name}"`).join(", ");
+    // If the task mentions web/search and `searcher` is available but unused, call it out
+    // explicitly so the model can recover without another turn.
+    const taskText = dispatchAgents.map((step) => step.task).join(" ");
+    const looksLikeWebSearch = /search|web|internet|url|http|поиск|веб/i.test(taskText);
+    const searcherAvailable = runtime.agents.some((agent) => agent.name === "searcher");
+    let searcherHint = "";
+    if (looksLikeWebSearch && searcherAvailable) {
+      searcherHint = ` For web-search tasks, use the "searcher" agent (it has web_search / web_fetch).`;
+    }
     return {
-      content: [{ type: "text", text: `director: unknown agent ${unknownAgents.map((name) => `"${name}"`).join(", ")}; available agents: ${available}` }],
+      content: [{ type: "text", text: usageError("director: unknown agent " + unknownAgents.map((name) => '"' + name + '"').join(", ") + "; available agents: " + available + "." + searcherHint) }],
       details: {},
       isError: true,
     };
   }
+  // Warn the model if its call arguments were repaired (e.g. a JSON-string `tasks`
+  // converted to an array of objects). This is informational: the call proceeds
+  // normally, but the model should pass the correct shape next time.
+  const normalizationWarning = runtime.argsWereNormalized
+    ? `director: your call arguments were repaired — a JSON-string "tasks" or "chain" was converted to an array of objects. Pass an array of objects directly, e.g. [{ "task": "...", "agent": "searcher" }].\n\n`
+    : "";
   const skills = discoverSkills(runtime.ctx.cwd, getAgentDir());
   // The widget is drawn into the current session's UI (Q87).
   setUIContext(runtime.ctx);
@@ -434,7 +486,7 @@ export async function executeDirectorTool(
     const targetJob = getJob(targetJobId);
     if (targetJob === undefined) {
       return {
-        content: [{ type: "text", text: `director: unknown job "${targetJobId}"` }],
+        content: [{ type: "text", text: usageError('director: unknown job "' + targetJobId + '"') }],
         details: {},
         isError: true,
         structuredContent: { jobId: targetJobId, status: "unknown" },
@@ -445,7 +497,7 @@ export async function executeDirectorTool(
         content: [
           {
             type: "text",
-            text: `director: job "${targetJobId}" is not running (${targetJob.status})`,
+            text: usageError('director: job "' + targetJobId + '" is not running (' + targetJob.status + ')'),
           },
         ],
         details: {},
@@ -458,7 +510,7 @@ export async function executeDirectorTool(
       const steer = plan.steer;
       if (steer === undefined) {
         return {
-          content: [{ type: "text", text: `director: steer mode requires a steer payload` }],
+          content: [{ type: "text", text: usageError("director: steer mode requires a steer payload") }],
           details: {},
           isError: true,
         };
@@ -466,7 +518,7 @@ export async function executeDirectorTool(
       const agent = targetJob.agent !== undefined ? runtime.agents.find((a) => a.name === targetJob.agent) : undefined;
       if (agent === undefined) {
         return {
-          content: [{ type: "text", text: `director: cannot resolve agent "${targetJob.agent ?? "(none)"}" for steer iteration` }],
+          content: [{ type: "text", text: usageError('director: cannot resolve agent "' + (targetJob.agent ?? "(none)") + '" for steer iteration') }],
           details: {},
           isError: true,
         };
@@ -604,7 +656,7 @@ export async function executeDirectorTool(
       const oldest = allJobs().find(([, job]) => job.status !== "running");
       if (oldest === undefined) {
         return {
-          content: [{ type: "text", text: `director: job queue at capacity (${MAX_JOBS}); refusing new job` }],
+          content: [{ type: "text", text: usageError("director: job queue at capacity (" + MAX_JOBS + "); refusing new job") }],
           details: {},
           isError: true,
         };
@@ -825,7 +877,7 @@ export async function executeDirectorTool(
       content: [
         {
           type: "text",
-          text: `director: job ${jobId} started (background). STOP — do not poll director-result, do not check on the children, do not start new work. End your turn now and wait for the wake-up message with the digest.`,
+          text: `${normalizationWarning}director: job ${jobId} started (background). STOP — do not poll director-result, do not check on the children, do not start new work. End your turn now and wait for the wake-up message with the digest.`,
         },
       ],
       details: {},
@@ -913,7 +965,7 @@ export async function executeDirectorTool(
 
   if (result.refused !== undefined) {
     return {
-      content: [{ type: "text", text: `director: ${result.refused}` }],
+      content: [{ type: "text", text: usageError("director: " + result.refused) }],
       details: {},
       isError: true,
     };
@@ -939,7 +991,7 @@ export async function executeDirectorTool(
   const details: BriefDetails = { ...finalStructured, text: lastOutcome.text };
 
   return {
-    content: [{ type: "text", text: blocks.join("\n\n") }],
+    content: [{ type: "text", text: `${normalizationWarning}${blocks.join("\n\n")}` }],
     details,
     structuredContent: finalStructured as unknown as StructuredContent,
   };

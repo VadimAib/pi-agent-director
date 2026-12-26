@@ -252,6 +252,7 @@ The package ships with specialized agents in `.pi/agents/`:
 | Agent | Tools | Purpose |
 |-------|-------|---------|
 | `worker` | read, grep, find, ls, bash | General-purpose subagent |
+| `searcher` | web_search, web_fetch, read, grep, find, ls, write | Web search; records sourced findings in `sources/NN-slug.md` |
 | `reviewer` | read, grep, find, ls | Code review and quality analysis |
 | `explorer` | read, grep, find, ls | Code exploration and discovery |
 | `coder` | read, edit, write, bash | Code writing and modification |
@@ -330,7 +331,7 @@ of labor between parent and child. Keep these rules from production sessions:
   hyphen), not `director_result`. A background job is kept until its digest is read once;
   after that it is removed from the store. Do not poll — you are woken with the digest.
 - **Pick agents with `/agents`**: run `/agents` before choosing an agent name.
-  `scout`/`searcher` are not guaranteed to exist in every checkout.
+  `searcher` ships with the package; `scout` is not guaranteed to exist in every checkout.
 - **Own the source numbering**: `sources/NN-slug.md` numbering is the single source of
   truth. The parent agent checks for collisions before writing; reused numbers must be
   renumbered to unique zero-padded `NN`.

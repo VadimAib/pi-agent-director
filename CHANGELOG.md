@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.4.2]
+
+### Added
+- New shipped agent `searcher` (`src/agents/searcher.md`, `.pi/agents/searcher.md`): web search with `web_search`/`web_fetch`, records sourced findings in `sources/NN-slug.md`, `confinement: none`.
+- `director` tool warns when call arguments are repaired (`tasks`/`chain` JSON-string converted to array of objects): `normalizationWarning` prefixed to foreground and background results.
+- `director` rejects unknown agents with a `directorHelpText` block — what `director` is, when to use it (`task`/`tasks`/`chain`/`steer`/`cancel`), when not to, correct `tasks` shape (array of objects), background default and `/agents`.
+- `director-result` poll-guard messages improved — explicit instruction not to poll, digest arrives as wake-up message.
+
+### Fixed
+- `src/index.ts`: `argsWereNormalized` flag now resets in `finally` after each `executeDirectorTool` call instead of unreachable code after `return` — prevents false `normalizationWarning` on subsequent calls.
+- `normalizeToolArgs` return type changed from `unknown` to `{ value: unknown; changed: boolean }` so callers can detect repaired input.
+
+### Changed
+- `AGENTS.md`: added "Quick reference for director" table (4 common mistakes + correct forms) and agent-purpose table including `searcher`.
+- `README.md`: `searcher` added to specialized agents table; `scout`/`searcher` note corrected (`searcher` ships with the package).
+
 ## [1.4.1]
 
 ### Fixed

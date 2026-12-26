@@ -119,7 +119,7 @@ export async function executeDirectorResultTool(
         content: [
           {
             type: "text",
-            text: `director: job ${jobId} is still running; you were already told not to poll — wait for the wake-up message with the digest instead of checking again.`,
+            text: `director: job ${jobId} is still running. You already have the instruction: do not poll. The digest arrives automatically as a wake-up message when the job finishes — end your turn and wait for it instead of checking again.`,
           },
         ],
         details: {},
@@ -137,7 +137,7 @@ export async function executeDirectorResultTool(
       content: [
         {
           type: "text",
-          text: `director: job ${jobId} is still running; you will be woken when it finishes — do not poll`,
+          text: `director: job ${jobId} is still running. The digest will be delivered automatically as a wake-up message when the job finishes — do not poll director-result, end your turn and wait.`,
         },
       ],
       details: {},

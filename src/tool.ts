@@ -800,8 +800,15 @@ function normalizeStepList(value: unknown): unknown {
   return value;
 }
 
-export function normalizeToolArgs(input: unknown): unknown {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return input;
+export interface NormalizeResult {
+  value: unknown;
+  changed: boolean;
+}
+
+export function normalizeToolArgs(input: unknown): NormalizeResult {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return { value: input, changed: false };
+  }
   const args = input as Record<string, unknown>;
   let changed = false;
   const next: Record<string, unknown> = { ...args };
@@ -854,7 +861,7 @@ export function normalizeToolArgs(input: unknown): unknown {
       changed = true;
     }
   }
-  return changed ? next : input;
+  return changed ? { value: next, changed: true } : { value: input, changed: false };
 }
 
 export type { BudgetState, SessionCounter };

@@ -123,6 +123,7 @@ function runtime(overrides: Record<string, unknown> = {}) {
     extensionEntry: "/index.ts",
     allowKernel: false,
     confinement: undefined,
+    argsWereNormalized: false,
     ...overrides,
   };
 }

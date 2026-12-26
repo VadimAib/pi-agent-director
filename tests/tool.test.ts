@@ -175,20 +175,23 @@ describe("planDirector call-level isolated", () => {
 
 describe("normalizeToolArgs boolean repair", () => {
   it("coerces a string call-level isolated to a boolean", () => {
-    const out = normalizeToolArgs({ task: "x", isolated: "true" }) as Record<string, unknown>;
-    expect(out.isolated).toBe(true);
+    const { value: out } = normalizeToolArgs({ task: "x", isolated: "true" });
+    expect(out).toMatchObject({ isolated: true });
   });
 
   it("coerces string step-level booleans without mutating the input", () => {
     const input = { tasks: [{ task: "a", writes: "true", isolated: "false" }] };
-    const out = normalizeToolArgs(input) as { tasks: Array<Record<string, unknown>> };
-    expect(out.tasks[0]).toEqual({ task: "a", writes: true, isolated: false });
+    const { value: out, changed } = normalizeToolArgs(input);
+    expect(changed).toBe(true);
+    expect(out).toMatchObject({ tasks: [{ task: "a", writes: true, isolated: false }] });
     expect(input.tasks[0]).toEqual({ task: "a", writes: "true", isolated: "false" });
   });
 
   it("leaves boolean args untouched (same reference returned)", () => {
     const input = { task: "x", isolated: true, model: "p/m" };
-    expect(normalizeToolArgs(input)).toBe(input);
+    const { value: out, changed } = normalizeToolArgs(input);
+    expect(changed).toBe(false);
+    expect(out).toBe(input);
   });
 });
 

@@ -41,7 +41,13 @@ const stepSchema = Type.Object(
     /** When true, the child runs in an isolated temporary directory with only built-in tools. */
     isolated: Type.Optional(Type.Boolean()),
   },
-  { required: ["task"] },
+  {
+    required: ["task"],
+    examples: [
+      { task: "Find sources on tokens vs strings", agent: "searcher" },
+      { task: "Review src/ for typos", agent: "reviewer", label: "typo-check" },
+    ],
+  },
 );
 
 export const directorParameters = Type.Object({
@@ -49,6 +55,12 @@ export const directorParameters = Type.Object({
   tasks: Type.Optional(
     Type.Array(stepSchema, {
       description: "Independent tasks, up to 8, four at a time.",
+      examples: [
+        [
+          { task: "Search for sources on tokens vs strings", agent: "searcher" },
+          { task: "Summarize findings", agent: "worker" },
+        ],
+      ],
     }),
   ),
   chain: Type.Optional(
