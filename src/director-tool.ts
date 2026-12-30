@@ -412,6 +412,8 @@ export async function executeDirectorTool(
         noSkills,
         confinement,
         isolated,
+        _jobId,
+        noContextFiles = false,
       ) => {
         const result = await createClient(
           agent,
@@ -425,6 +427,8 @@ export async function executeDirectorTool(
           noSkills,
           confinement,
           isolated,
+          jobId,
+          noContextFiles,
         );
         if (jobId !== undefined) {
           steerClients.set(jobId, result.client);

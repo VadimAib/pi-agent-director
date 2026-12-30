@@ -206,6 +206,27 @@ function canonicalizePattern(pattern: string, cwd: string): string {
   return `${canonicalizePath(prefix, cwd)}/${tail}`;
 }
 
+/** Canonicalize `cwd` (resolved against `projectRoot` when relative) and confirm
+ *  the result stays inside `projectRoot`. Rejects `..` escapes, absolute paths
+ *  outside the project, and symlink targets outside the project. Returns the
+ *  canonical path to spawn the child in. */
+export function confineCwd(
+  cwd: string,
+  projectRoot: string,
+): { ok: true; path: string } | { ok: false; error: string } {
+  const canonicalRoot = canonicalizePath(projectRoot, projectRoot);
+  const canonical = canonicalizePath(cwd, projectRoot);
+  const inside =
+    canonical === canonicalRoot || canonical.startsWith(canonicalRoot + sep);
+  if (!inside) {
+    return {
+      ok: false,
+      error: `child cwd "${cwd}" resolves outside the project root "${projectRoot}"`,
+    };
+  }
+  return { ok: true, path: canonical };
+}
+
 export function matchPathPattern(
   pattern: string,
   canonicalPath: string,

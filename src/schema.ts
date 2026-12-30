@@ -40,6 +40,19 @@ const stepSchema = Type.Object(
     confinement: confinementSchema,
     /** When true, the child runs in an isolated temporary directory with only built-in tools. */
     isolated: Type.Optional(Type.Boolean()),
+    /** Working directory for this child, relative to the project root or absolute.
+     *  Must resolve inside the project root (symlinks and `..` escapes are rejected).
+     *  Defaults to the parent session's `cwd`. */
+    cwd: Type.Optional(
+      Type.String({
+        description:
+          "Working directory for this child, relative to the project root or absolute. Must resolve inside the project root (symlinks and `..` escapes are rejected). Defaults to the parent session's `cwd`.",
+      }),
+    ),
+    /** When true, pass `--no-context-files`/`-nc` to the child so PI does not load
+     *  AGENTS.md/CLAUDE.md from the child's cwd. Default false (PI auto-discovers
+     *  context files from the child's cwd and its ancestors). */
+    noContextFiles: Type.Optional(Type.Boolean()),
   },
   {
     required: ["task"],

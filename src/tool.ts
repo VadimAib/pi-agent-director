@@ -35,6 +35,7 @@ import type {
   SessionCounter,
 } from "./runner.ts";
 import type { ConfinementLevelWithUnavailable } from "./confinement.ts";
+import { confineCwd } from "./permissions.ts";
 
 export type DirectorMode = "single" | "tasks" | "chain" | "steer" | "cancel";
 
@@ -75,6 +76,10 @@ export interface DirectorStep {
   maxCostUsd?: number;
   confinement?: ConfinementLevel;
   isolated?: boolean;
+  /** Working directory for this child; defaults to the parent session's `cwd`. */
+  cwd?: string;
+  /** When true, pass `--no-context-files`/`-nc` to the child. Default false. */
+  noContextFiles?: boolean;
 }
 
 export interface DirectorPlan {
@@ -212,6 +217,18 @@ function parseStep(
   }
   stepIsolated = entry.isolated;
 
+  let stepCwd: string | undefined;
+  if (entry.cwd !== undefined) {
+    stepCwd = nonEmpty(entry.cwd);
+    if (stepCwd === undefined) return { error: `${where}.cwd must be a non-empty string` };
+  }
+
+  let stepNoContextFiles: boolean | undefined;
+  if (entry.noContextFiles !== undefined && typeof entry.noContextFiles !== "boolean") {
+    return { error: `${where}.noContextFiles must be a boolean` };
+  }
+  stepNoContextFiles = entry.noContextFiles;
+
   return {
     step: {
       agent,
@@ -224,6 +241,8 @@ function parseStep(
       ...(stepMaxCostUsd === undefined ? {} : { maxCostUsd: stepMaxCostUsd }),
       ...(stepConfinement === undefined ? {} : { confinement: stepConfinement }),
       ...(stepIsolated === undefined ? {} : { isolated: stepIsolated }),
+      ...(stepCwd === undefined ? {} : { cwd: stepCwd }),
+      ...(stepNoContextFiles === undefined ? {} : { noContextFiles: stepNoContextFiles }),
     },
   };
 }
@@ -443,6 +462,7 @@ export interface DispatchDeps {
     confinement?: ConfinementLevelWithUnavailable,
     isolated?: boolean,
     jobId?: string,
+    noContextFiles?: boolean,
   ): Promise<{ client: ChildClient; confinementLevel?: string; isolatedCwd?: string }>;
   runChild(request: RunRequest): Promise<RunOutcome>;
   confinementLevel?: ConfinementLevelWithUnavailable;
@@ -562,6 +582,14 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
       };
     }
 
+    const stepCwd = step.cwd ?? deps.cwd;
+    if (step.cwd !== undefined) {
+      const confined = confineCwd(stepCwd, deps.cwd);
+      if (!confined.ok) {
+        return { refused: confined.error };
+      }
+    }
+
     const callLimits = resolveBudget(
       DEFAULT_CALL_BUDGET,
       { maxTokens: agent.maxTokens, maxCostUsd: agent.maxCostUsd },
@@ -643,10 +671,11 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         step.skills === undefined ? plan.skills : unionStringArrays(plan.skills, step.skills);
       const noSkills = deps.noSkills?.(agent, callSkills) ?? false;
       // Isolation precedence: step > call > agent frontmatter (mirrors `confinement`).
+      // Isolation precedence: step > call > agent frontmatter (mirrors `confinement`).
       const effectiveIsolated = step.isolated ?? plan.isolated ?? agent.isolated ?? false;
       const { client, confinementLevel, isolatedCwd } = await deps.createClient(
         agent,
-        deps.cwd,
+        stepCwd,
         undefined,
         deps.extensionEntry,
         effectiveModel,
@@ -654,12 +683,13 @@ export async function executePlan(plan: DirectorPlan, deps: DispatchDeps): Promi
         effectiveConfinement,
         effectiveIsolated,
         deps.jobId,
+        step.noContextFiles ?? false,
       );
       let stepLiveTokens = 0;
       return await deps.runChild({
         agent,
         task,
-        cwd: deps.cwd,
+        cwd: stepCwd,
         callLimits: effectiveCallLimits,
         sessionLimits: deps.sessionLimits,
         counter: childCounter,

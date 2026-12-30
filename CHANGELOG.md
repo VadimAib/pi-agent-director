@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-30
+
 ### Added
 - **T12 — Child-side steer handling**: children now react to mid-run steer commands.
   - `src/steer.ts`: `SteerPayload` / `parseSteerPayload` (child recognises the `{ kind: "steer" }` follow-up envelope); `SteerAck` / `parseSteerAck`.

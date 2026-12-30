@@ -295,6 +295,7 @@ export function buildArgs(
   noExtensions = false,
   noSkills = false,
   isolated = false,
+  noContextFiles = false,
 ): string[] {
   const args: string[] = [];
   if (agent.extensions === false || noExtensions || isolated) args.push("-ne");
@@ -330,6 +331,7 @@ export function buildArgs(
     const flag = agent.promptMode === "append" ? "--append-system-prompt" : "--system-prompt";
     args.push(flag, agent.systemPrompt);
   }
+  if (noContextFiles) args.push("--no-context-files");
   return args;
 }
 
@@ -351,6 +353,7 @@ export async function createClient(
   confinementLevel?: ConfinementLevelWithUnavailable,
   isolated = false,
   jobId?: string,
+  noContextFiles = false,
 ): Promise<{ client: ChildClient; confinementLevel?: string; isolatedCwd?: string }> {
   // Isolated run: the child works in a fresh temporary directory instead of the
   // parent's working directory, so it cannot touch the parent's files. The dir is
@@ -380,7 +383,7 @@ export async function createClient(
   // temp dir would resolve to "none" and silently disable a configured sandbox. The
   // RpcClient below still spawns the child in `childCwd`, so the child runs sandboxed
   // in its isolation dir.
-  const args = buildArgs(agent, extensionPath, thinking, isCheckoutEntry(extensionPath) || isolated, noSkills, isolated);
+  const args = buildArgs(agent, extensionPath, thinking, isCheckoutEntry(extensionPath) || isolated, noSkills, isolated, noContextFiles);
   const wrapped =
     cliPath === undefined ? undefined : await wrapWithSandboxArgv(cliPath, args, cwd, env, confinementLevel);
   const wrappedLevel = wrapped?.describe;

@@ -73,6 +73,12 @@ export function validateSpawnOptions(options: SpawnOptions): void {
       'subagents: "confinement" must be one of "none", "policy", "kernel"',
     );
   }
+  if (options.cwd !== undefined && typeof options.cwd !== "string") {
+    throw new Error('subagents: "cwd" must be a string');
+  }
+  if (options.noContextFiles !== undefined && typeof options.noContextFiles !== "boolean") {
+    throw new Error('subagents: "noContextFiles" must be a boolean');
+  }
 }
 
 export const SUBAGENTS_API_KEY = Symbol.for("pi:service:agent-director");
@@ -95,6 +101,8 @@ export interface SpawnOptions {
   agent?: string;
   task: string;
   label?: string;
+  cwd?: string;
+  noContextFiles?: boolean;
   skills?: string[];
   model?: string;
   maxTokens?: number;
@@ -219,6 +227,8 @@ export function createSubagentsAPI(runtime: SubagentsRuntime): SubagentsAPI {
         noSkills,
         confinement,
         isolated,
+        _jobId,
+        noContextFiles = false,
       ) => {
         const result = await createClient(
           agent,
@@ -232,6 +242,8 @@ export function createSubagentsAPI(runtime: SubagentsRuntime): SubagentsAPI {
           noSkills,
           confinement,
           isolated,
+          jobId,
+          noContextFiles,
         );
         steerClients.set(jobId, result.client);
         return result;
@@ -260,6 +272,8 @@ export function createSubagentsAPI(runtime: SubagentsRuntime): SubagentsAPI {
     }
     const plan = planned.plan;
     const step = plan.steps[0]!;
+    if (options.cwd !== undefined) step.cwd = options.cwd;
+    if (options.noContextFiles !== undefined) step.noContextFiles = options.noContextFiles;
 
     const jobSteps: BriefOutcome[] = [];
     const controller = new AbortController();
